@@ -40,7 +40,10 @@ const signRefreshToken = (userId) => jwt.sign(
   },
 );
 
-const verifyAccessToken = (token) => jwt.verify(token, env.JWT_ACCESS_SECRET, tokenOptions);
+const verifyAccessToken = (token) => jwt.verify(token, env.JWT_ACCESS_SECRET, {
+  ...tokenOptions,
+  algorithms: ['HS256'],
+});
 
 const verifyRefreshToken = (token) => jwt.verify(token, env.JWT_REFRESH_SECRET, tokenOptions);
 

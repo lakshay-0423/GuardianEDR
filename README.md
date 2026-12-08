@@ -42,3 +42,5 @@ Agent settings are in `agent/appsettings.json`. Environment variables prefixed w
 `GUARDIAN_AGENT_` override settings, for example `GUARDIAN_AGENT_Agent__ServiceName`.
 See [Secure endpoint enrollment](docs/enrollment.md) for the Windows startup workflow,
 development HTTP opt-in, migration, and regression tests.
+See [Dashboard REST authorization](docs/authorization.md) for owner-based visibility,
+API behavior, and authorization regression tests.

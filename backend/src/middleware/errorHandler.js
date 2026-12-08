@@ -3,9 +3,11 @@ const HttpError = require('../utils/httpError');
 
 const errorHandler = (error, req, res, next) => {
   const statusCode = error.statusCode || 500;
-  if (req.enrollmentRequest) {
+  const sensitiveRequest = req.enrollmentRequest || req.dashboardRequest;
+  if (sensitiveRequest) {
     // Parser, validation and database errors may embed input. Do not log their text or URL.
-    logger[statusCode >= 500 ? 'error' : 'warn']('Enrollment request failed', { statusCode });
+    const message = req.enrollmentRequest ? 'Enrollment request failed' : 'Dashboard request failed';
+    logger[statusCode >= 500 ? 'error' : 'warn'](message, { statusCode });
   } else {
     logger.error('Unhandled request error', {
       message: error.message,
@@ -21,10 +23,10 @@ const errorHandler = (error, req, res, next) => {
 
   let message = error.message;
   if (statusCode >= 500) message = 'Internal server error';
-  else if (req.enrollmentRequest && !(error instanceof HttpError)) message = 'Invalid enrollment request';
+  else if (sensitiveRequest && !(error instanceof HttpError)) message = 'Invalid request';
   const response = { success: false, message };
 
-  if (!req.enrollmentRequest && statusCode < 500 && error.details) {
+  if (!sensitiveRequest && statusCode < 500 && error.details) {
     response.errors = error.details;
   }
 

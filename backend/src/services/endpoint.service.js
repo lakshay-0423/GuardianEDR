@@ -22,10 +22,7 @@ const listEndpoints = (userId) => prisma.endpoint.findMany({
 
 const getEndpointById = async (userId, endpointId) => {
   const endpoint = await prisma.endpoint.findFirst({
-    where: {
-      id: endpointId,
-      ...getDashboardEndpointFilter(userId),
-    },
+    where: getDashboardEndpointFilter(userId, { id: endpointId }),
     select: endpointFields,
   });
 
@@ -37,31 +34,31 @@ const getEndpointById = async (userId, endpointId) => {
 };
 
 const listEndpointEvents = async (userId, endpointId, limit) => {
+  const endpointFilter = getDashboardEndpointFilter(userId, { id: endpointId });
   const endpoint = await prisma.endpoint.findFirst({
-    where: {
-      id: endpointId,
-      ...getDashboardEndpointFilter(userId),
+    where: endpointFilter,
+    select: {
+      events: {
+        where: { endpoint: { is: endpointFilter } },
+        select: {
+          createdAt: true,
+          endpointId: true,
+          eventType: true,
+          id: true,
+          occurredAt: true,
+          payload: true,
+        },
+        orderBy: [{ occurredAt: 'desc' }, { id: 'desc' }],
+        take: limit,
+      },
     },
-    select: { id: true },
   });
 
   if (!endpoint) {
     throw new HttpError(404, 'Endpoint not found');
   }
 
-  return prisma.event.findMany({
-    where: { endpointId: endpoint.id },
-    select: {
-      createdAt: true,
-      endpointId: true,
-      eventType: true,
-      id: true,
-      occurredAt: true,
-      payload: true,
-    },
-    orderBy: { occurredAt: 'desc' },
-    take: limit,
-  });
+  return endpoint.events;
 };
 
 module.exports = {

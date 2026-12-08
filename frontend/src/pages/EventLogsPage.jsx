@@ -59,6 +59,8 @@ const EventLogsPage = () => {
       setEvents(response.data.events);
       setPagination(response.data.pagination);
     } catch (requestError) {
+      setEvents([]);
+      setPagination(null);
       setError(requestError.message ?? 'Unable to load event logs.');
     } finally {
       setIsLoading(false);
@@ -75,6 +77,7 @@ const EventLogsPage = () => {
         const response = await apiRequest('/api/endpoints');
         setEndpoints(response.data.endpoints);
       } catch (requestError) {
+        setEndpoints([]);
         setError(requestError.message ?? 'Unable to load endpoint filters.');
       }
     };

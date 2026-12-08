@@ -6,6 +6,7 @@ const logger = require('../config/logger');
 const agentTokens = require('../utils/agentTokens');
 const { digestEnrollmentToken, generateEnrollmentToken } = require('../utils/enrollmentTokens');
 const HttpError = require('../utils/httpError');
+const { requireDashboardUserId } = require('../utils/dashboardIdentity');
 
 const ACTIVE_LIMIT = 10;
 const LIST_LIMIT = 100;
@@ -48,7 +49,8 @@ const inTransaction = async (operation) => {
   }
 };
 
-const createToken = async (ownerId, { expiresInMinutes, label }) => {
+const createToken = async (userId, { expiresInMinutes, label }) => {
+  const ownerId = requireDashboardUserId(userId);
   const token = generateEnrollmentToken();
   const record = await inTransaction(async (transaction) => {
     // Serialize token creation for this owner. Enrollment and revocation can only reduce the count.
@@ -79,7 +81,7 @@ const createToken = async (ownerId, { expiresInMinutes, label }) => {
 
 const listTokens = async (ownerId) => {
   const records = await prisma.enrollmentToken.findMany({
-    where: { ownerId },
+    where: { ownerId: requireDashboardUserId(ownerId) },
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     take: LIST_LIMIT,
     select: publicFields,
@@ -92,7 +94,7 @@ const revokeToken = (ownerId, id) => inTransaction(async (transaction) => {
   const [record] = await transaction.$queryRaw`
     SELECT "id", "label", "createdAt", "expiresAt", "consumedAt", "revokedAt", "endpointId"
     FROM "EnrollmentToken"
-    WHERE "id" = ${id}::uuid AND "ownerId" = ${ownerId}::uuid
+    WHERE "id" = ${id}::uuid AND "ownerId" = ${requireDashboardUserId(ownerId)}::uuid
     FOR UPDATE
   `;
   if (!record) throw new HttpError(404, 'Enrollment token not found');

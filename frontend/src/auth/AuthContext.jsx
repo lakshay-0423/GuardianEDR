@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import {
+  activateStoredSession,
   apiRequest,
   clearStoredTokens,
   getStoredTokens,
   storeTokens,
+  subscribeToSessionLoss,
 } from '../api/client';
 import AuthContext from './context';
 
@@ -12,30 +14,32 @@ export const AuthProvider = ({ children }) => {
   const [user, setUser] = useState(null);
   const [isReady, setIsReady] = useState(false);
 
-  const clearSession = useCallback(() => {
-    clearStoredTokens();
-    setUser(null);
-  }, []);
-
   useEffect(() => {
+    let mounted = true;
+    const unsubscribe = subscribeToSessionLoss(() => setUser(null));
+    const session = activateStoredSession();
     const restoreSession = async () => {
-      if (!getStoredTokens()) {
+      if (!session) {
         setIsReady(true);
         return;
       }
 
       try {
         const response = await apiRequest('/api/users/me');
-        setUser(response.data.user);
+        if (mounted && getStoredTokens()?.sessionId === session.sessionId) setUser(response.data.user);
       } catch {
-        clearSession();
+        if (mounted) clearStoredTokens(session.sessionId);
       } finally {
-        setIsReady(true);
+        if (mounted) setIsReady(true);
       }
     };
 
     restoreSession();
-  }, [clearSession]);
+    return () => {
+      mounted = false;
+      unsubscribe();
+    };
+  }, []);
 
   const login = useCallback(async (credentials) => {
     const response = await apiRequest('/api/auth/login', {
@@ -50,17 +54,15 @@ export const AuthProvider = ({ children }) => {
   const logout = useCallback(async () => {
     const tokens = getStoredTokens();
 
-    try {
-      if (tokens?.refreshToken) {
-        await apiRequest('/api/auth/logout', {
-          method: 'POST',
-          body: { refreshToken: tokens.refreshToken },
-        }, { authenticate: false, retryOnUnauthorized: false });
-      }
-    } finally {
-      clearSession();
+    clearStoredTokens();
+    setUser(null);
+    if (tokens?.refreshToken) {
+      await apiRequest('/api/auth/logout', {
+        method: 'POST',
+        body: { refreshToken: tokens.refreshToken },
+      }, { authenticate: false });
     }
-  }, [clearSession]);
+  }, []);
 
   const value = useMemo(() => ({
     isAuthenticated: Boolean(user),

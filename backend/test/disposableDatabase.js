@@ -40,15 +40,17 @@ const fixtureUrl = (value, ordinaryUrls) => {
   return url;
 };
 
-const openFixtures = async () => {
+const openFixtures = async (variables = [
+  'GUARDIAN_ENROLLMENT_TEST_DATABASE_URL',
+  'GUARDIAN_ENROLLMENT_UPGRADE_DATABASE_URL',
+]) => {
   const envPath = path.join(root, '.env');
   const local = existsSync(envPath) ? parse(readFileSync(envPath)) : {};
   const ordinary = [process.env.DATABASE_URL, local.DATABASE_URL];
-  const urls = [
-    fixtureUrl(process.env.GUARDIAN_ENROLLMENT_TEST_DATABASE_URL, ordinary),
-    fixtureUrl(process.env.GUARDIAN_ENROLLMENT_UPGRADE_DATABASE_URL, ordinary),
-  ];
-  if (urls[0].pathname === urls[1].pathname) throw new Error('Use two distinct fixture databases');
+  const urls = variables.map((variable) => fixtureUrl(process.env[variable], ordinary));
+  if (new Set(urls.map((url) => url.pathname)).size !== urls.length) {
+    throw new Error('Use distinct fixture databases');
+  }
 
   for (const url of urls) {
     const client = new PrismaClient({ datasourceUrl: url.href });

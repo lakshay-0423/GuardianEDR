@@ -49,6 +49,8 @@ const DashboardPage = () => {
       setSummary(summaryResponse.data.summary);
       setEndpoints(endpointsResponse.data.endpoints);
     } catch (requestError) {
+      setSummary(null);
+      setEndpoints([]);
       setError(requestError.message ?? 'Unable to load dashboard data.');
     } finally {
       if (showLoading) {

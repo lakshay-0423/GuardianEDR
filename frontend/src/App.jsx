@@ -7,7 +7,7 @@ import EventLogsPage from './pages/EventLogsPage';
 import LoginPage from './pages/LoginPage';
 
 const App = () => {
-  const { isAuthenticated, isReady } = useAuth();
+  const { isAuthenticated, isReady, user } = useAuth();
   const [path, setPath] = useState(() => window.location.pathname);
 
   const navigate = useCallback((target, replace = false) => {
@@ -44,7 +44,7 @@ const App = () => {
     return <LoginPage onAuthenticated={() => navigate('/', true)} />;
   }
 
-  return path === '/events' ? <EventLogsPage /> : <DashboardPage />;
+  return path === '/events' ? <EventLogsPage key={user.id} /> : <DashboardPage key={user.id} />;
 };
 
 export default App;

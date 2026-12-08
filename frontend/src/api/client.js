@@ -1,6 +1,8 @@
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? '';
+const API_BASE_URL = import.meta.env?.VITE_API_BASE_URL ?? '';
 const TOKEN_STORAGE_KEY = 'guardian-edr.tokens';
-let refreshPromise;
+const SESSION_LOST_EVENT = 'guardian-edr:session-lost';
+let activeSessionId;
+let refreshInFlight;
 
 export class ApiError extends Error {
   constructor(message, status, details) {
@@ -11,7 +13,7 @@ export class ApiError extends Error {
   }
 }
 
-export const getStoredTokens = () => {
+const readStoredTokens = () => {
   const storedValue = localStorage.getItem(TOKEN_STORAGE_KEY);
 
   if (!storedValue) {
@@ -21,17 +23,58 @@ export const getStoredTokens = () => {
   try {
     return JSON.parse(storedValue);
   } catch {
-    localStorage.removeItem(TOKEN_STORAGE_KEY);
     return null;
   }
 };
 
-export const storeTokens = (tokens) => {
-  localStorage.setItem(TOKEN_STORAGE_KEY, JSON.stringify(tokens));
+const writeTokens = (tokens) => localStorage.setItem(TOKEN_STORAGE_KEY, JSON.stringify(tokens));
+
+export const getStoredTokens = () => {
+  const tokens = readStoredTokens();
+  return activeSessionId && tokens?.sessionId === activeSessionId ? tokens : null;
 };
 
-export const clearStoredTokens = () => {
-  localStorage.removeItem(TOKEN_STORAGE_KEY);
+export const storeTokens = (tokens) => {
+  const sessionId = crypto.getRandomValues(new Uint32Array(4)).join('-');
+  writeTokens({ ...tokens, sessionId });
+  activeSessionId = sessionId;
+};
+
+export const activateStoredSession = () => {
+  const tokens = readStoredTokens();
+  if (!tokens?.accessToken || !tokens?.refreshToken) return null;
+  if (!tokens.sessionId) storeTokens(tokens);
+  else activeSessionId = tokens.sessionId;
+  return getStoredTokens();
+};
+
+export const clearStoredTokens = (sessionId = activeSessionId) => {
+  if (!sessionId || activeSessionId !== sessionId) return;
+  if (getStoredTokens()) localStorage.removeItem(TOKEN_STORAGE_KEY);
+  activeSessionId = undefined;
+  window.dispatchEvent(new Event(SESSION_LOST_EVENT));
+};
+
+export const subscribeToSessionLoss = (onSessionLoss) => {
+  const handleStorage = (event) => {
+    if ((event.key === TOKEN_STORAGE_KEY || event.key === null) && !getStoredTokens()) {
+      clearStoredTokens();
+    }
+  };
+  window.addEventListener('storage', handleStorage);
+  window.addEventListener(SESSION_LOST_EVENT, onSessionLoss);
+  return () => {
+    window.removeEventListener('storage', handleStorage);
+    window.removeEventListener(SESSION_LOST_EVENT, onSessionLoss);
+  };
+};
+
+const requireSession = (sessionId) => {
+  const tokens = getStoredTokens();
+  if (!tokens || tokens.sessionId !== sessionId) {
+    throw new ApiError('Your session has expired or changed.', 401);
+  }
+  return tokens;
 };
 
 const parseResponse = async (response) => {
@@ -73,28 +116,28 @@ const sendRequest = async (path, options, accessToken) => {
   return payload;
 };
 
-const refreshAccessToken = () => {
-  if (!refreshPromise) {
-    refreshPromise = (async () => {
-      const tokens = getStoredTokens();
-
-      if (!tokens?.refreshToken) {
-        throw new ApiError('Your session has expired.', 401);
-      }
-
+const refreshAccessToken = async (session) => {
+  const tokens = requireSession(session.sessionId);
+  if (tokens.accessToken !== session.accessToken) return tokens.accessToken;
+  if (refreshInFlight?.sessionId !== session.sessionId) {
+    const refresh = { sessionId: session.sessionId };
+    refresh.promise = (async () => {
       const payload = await sendRequest('/api/auth/refresh', {
         method: 'POST',
         body: { refreshToken: tokens.refreshToken },
       });
 
-      storeTokens(payload.data.tokens);
+      const current = requireSession(session.sessionId);
+      if (current.refreshToken !== tokens.refreshToken) return current.accessToken;
+      writeTokens({ ...payload.data.tokens, sessionId: session.sessionId });
       return payload.data.tokens.accessToken;
     })().finally(() => {
-      refreshPromise = undefined;
+      if (refreshInFlight === refresh) refreshInFlight = undefined;
     });
+    refreshInFlight = refresh;
   }
 
-  return refreshPromise;
+  return refreshInFlight.promise;
 };
 
 export const apiRequest = async (
@@ -102,18 +145,24 @@ export const apiRequest = async (
   options = {},
   { authenticate = true, retryOnUnauthorized = true } = {},
 ) => {
-  const tokens = getStoredTokens();
-  const accessToken = authenticate ? tokens?.accessToken : undefined;
+  if (!authenticate) return sendRequest(path, options);
 
+  const session = getStoredTokens();
+  if (!session) throw new ApiError('Your session has expired or changed.', 401);
   try {
-    return await sendRequest(path, options, accessToken);
+    const payload = await sendRequest(path, options, session.accessToken);
+    requireSession(session.sessionId);
+    return payload;
   } catch (error) {
-    if (error instanceof ApiError && error.status === 401 && authenticate && retryOnUnauthorized) {
+    if (error instanceof ApiError && error.status === 401 && retryOnUnauthorized) {
       try {
-        const refreshedAccessToken = await refreshAccessToken();
-        return await sendRequest(path, options, refreshedAccessToken);
+        const accessToken = await refreshAccessToken(session);
+        requireSession(session.sessionId);
+        const payload = await sendRequest(path, options, accessToken);
+        requireSession(session.sessionId);
+        return payload;
       } catch (refreshError) {
-        clearStoredTokens();
+        clearStoredTokens(session.sessionId);
         throw refreshError;
       }
     }

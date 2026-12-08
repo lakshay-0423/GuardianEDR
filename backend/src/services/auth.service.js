@@ -4,6 +4,7 @@ const { Prisma } = require('@prisma/client');
 const env = require('../config/env');
 const prisma = require('../config/prisma');
 const HttpError = require('../utils/httpError');
+const { requireDashboardUserId } = require('../utils/dashboardIdentity');
 const {
   getRefreshTokenExpiry,
   hashToken,
@@ -147,7 +148,7 @@ const logout = async (refreshToken) => {
 
 const getCurrentUser = async (userId) => {
   const user = await prisma.user.findUnique({
-    where: { id: userId },
+    where: { id: requireDashboardUserId(userId) },
     select: publicUserFields,
   });
 

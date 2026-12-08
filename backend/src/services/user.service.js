@@ -1,9 +1,10 @@
 const prisma = require('../config/prisma');
 const HttpError = require('../utils/httpError');
+const { requireDashboardUserId } = require('../utils/dashboardIdentity');
 
 const getCurrentUser = async (userId) => {
   const user = await prisma.user.findUnique({
-    where: { id: userId },
+    where: { id: requireDashboardUserId(userId) },
     select: {
       id: true,
       email: true,

@@ -1,4 +1,5 @@
 const prisma = require('../config/prisma');
+const { Prisma } = require('@prisma/client');
 const { getDashboardEndpointFilter } = require('./endpointAccess.service');
 
 const toProcessDetails = (payload) => ({
@@ -28,10 +29,7 @@ const listEventLogs = async (userId, {
   limit,
   page,
 }) => {
-  const endpointFilter = {
-    ...getDashboardEndpointFilter(userId),
-    ...(endpointId ? { id: endpointId } : {}),
-  };
+  const endpointFilter = getDashboardEndpointFilter(userId, endpointId ? { id: endpointId } : {});
   const where = {
     ...(eventType ? { eventType } : {}),
     endpoint: { is: endpointFilter },
@@ -61,7 +59,7 @@ const listEventLogs = async (userId, {
       skip,
       take: limit,
     }),
-  ]);
+  ], { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
 
   return {
     events: events.map(toEventLog),
