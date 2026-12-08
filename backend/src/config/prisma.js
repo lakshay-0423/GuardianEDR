@@ -4,9 +4,7 @@ const { emitAlertCreated } = require('./prismaEvents');
 
 const globalForPrisma = global;
 
-const createPrismaClient = () => new PrismaClient({
-  log: process.env.NODE_ENV === 'development' ? ['warn', 'error'] : ['error'],
-}).$extends({
+const createPrismaClient = () => new PrismaClient().$extends({
   query: {
     alert: {
       create: async ({ args, query }) => {

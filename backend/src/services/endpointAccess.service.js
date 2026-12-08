@@ -1,8 +1,3 @@
-const getDashboardEndpointFilter = (userId) => ({
-  OR: [
-    { ownerId: userId },
-    { ownerId: null },
-  ],
-});
+const getDashboardEndpointFilter = (userId) => ({ ownerId: userId });
 
 module.exports = { getDashboardEndpointFilter };

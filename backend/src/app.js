@@ -10,14 +10,17 @@ const agentRoutes = require('./routes/agent.routes');
 const dashboardRoutes = require('./routes/dashboard.routes');
 const endpointRoutes = require('./routes/endpoint.routes');
 const eventRoutes = require('./routes/event.routes');
+const enrollmentRoutes = require('./routes/enrollment.routes');
 const userRoutes = require('./routes/user.routes');
 const env = require('./config/env');
+const { secureEnrollmentRequest } = require('./middleware/enrollmentSecurity');
 
 const app = express();
 
 app.disable('x-powered-by');
 app.use(helmet());
 app.use(cors({ origin: env.CORS_ORIGIN }));
+app.use(['/api/enrollment-tokens', '/api/agent/register'], secureEnrollmentRequest);
 app.use(express.json({ limit: '1mb' }));
 app.use(express.urlencoded({ extended: false }));
 app.use(requestLogger);
@@ -34,6 +37,7 @@ app.use('/api/agent', agentRoutes);
 app.use('/api/dashboard', dashboardRoutes);
 app.use('/api/endpoints', endpointRoutes);
 app.use('/api/events', eventRoutes);
+app.use('/api/enrollment-tokens', enrollmentRoutes);
 app.use('/api/users', userRoutes);
 
 app.use(notFound);

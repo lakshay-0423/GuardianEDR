@@ -20,6 +20,7 @@ const authenticateAgent = asyncHandler(async (req, res, next) => {
 
     if (
       payload.type !== 'agent'
+      || !Number.isInteger(payload.exp)
       || typeof payload.sub !== 'string'
       || typeof payload.agentId !== 'string'
       || typeof payload.deviceUuid !== 'string'

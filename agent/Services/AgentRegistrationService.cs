@@ -13,6 +13,7 @@ public sealed class AgentRegistrationService(
 
     public async Task<AgentRegistrationResult> RegisterAsync(
         EndpointSystemInformation systemInformation,
+        string enrollmentToken,
         CancellationToken cancellationToken)
     {
         if (!TryCreateRegistrationRequest(systemInformation, out var registrationRequest, out var validationFailure))
@@ -20,7 +21,8 @@ public sealed class AgentRegistrationService(
             return AgentRegistrationResult.Failure(validationFailure);
         }
 
-        var registrationResponse = await _registrationClient.RegisterAsync(registrationRequest, cancellationToken);
+        var registrationResponse = await _registrationClient.RegisterAsync(
+            registrationRequest, enrollmentToken, cancellationToken);
 
         if (!registrationResponse.Succeeded)
         {

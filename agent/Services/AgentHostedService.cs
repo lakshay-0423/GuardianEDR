@@ -9,7 +9,8 @@ public sealed class AgentHostedService(
     ISystemInformationCollector systemInformationCollector,
     IAgentCredentialStore credentialStore,
     IAgentRegistrationService registrationService,
-    IOptions<AgentOptions> agentOptions) : IHostedService
+    IOptions<AgentOptions> agentOptions,
+    IOptions<AgentRegistrationOptions> registrationOptions) : IHostedService
 {
     private readonly ILogger<AgentHostedService> _logger = logger;
     private readonly ISystemInformationCollector _systemInformationCollector = systemInformationCollector;
@@ -19,21 +20,6 @@ public sealed class AgentHostedService(
 
     public async Task StartAsync(CancellationToken cancellationToken)
     {
-        var systemInformation = _systemInformationCollector.Collect();
-
-        _logger.LogInformation(
-            "{ServiceName} initialized. Hostname: {Hostname}; WindowsOsName: {WindowsOsName}; WindowsOsVersion: {WindowsOsVersion}; Architecture: {Architecture}; CurrentUsername: {CurrentUsername}; AgentVersion: {AgentVersion}; DeviceIdentifier: {DeviceIdentifier}; LocalIpAddress: {LocalIpAddress}; ShutdownTimeoutSeconds: {ShutdownTimeoutSeconds}",
-            _agentOptions.ServiceName,
-            systemInformation.Hostname,
-            systemInformation.WindowsOsName,
-            systemInformation.WindowsOsVersion,
-            systemInformation.Architecture,
-            systemInformation.CurrentUsername,
-            systemInformation.AgentVersion,
-            systemInformation.DeviceIdentifier,
-            systemInformation.LocalIpAddress,
-            _agentOptions.ShutdownTimeoutSeconds);
-
         var storedCredentials = await _credentialStore.LoadAsync(cancellationToken);
 
         if (storedCredentials.Status == AgentCredentialLoadStatus.Available)
@@ -45,27 +31,25 @@ public sealed class AgentHostedService(
             return;
         }
 
-        if (storedCredentials.Status == AgentCredentialLoadStatus.Unavailable)
+        if (storedCredentials.Status != AgentCredentialLoadStatus.Missing)
         {
-            _logger.LogWarning(
-                "Stored agent credentials cannot be accessed. Registration will not be attempted to avoid replacing unavailable credentials.");
-            return;
+            throw new InvalidOperationException(
+                "Stored agent credentials cannot be used. Contact the endpoint administrator for recovery.");
         }
 
-        if (storedCredentials.Status == AgentCredentialLoadStatus.Corrupted)
+        var enrollmentToken = registrationOptions.Value.EnrollmentToken;
+        if (!AgentRegistrationOptions.IsValidEnrollmentToken(enrollmentToken))
         {
-            _logger.LogWarning(
-                "Stored agent credentials are invalid or cannot be decrypted. A new registration will be requested.");
+            throw new InvalidOperationException(
+                $"Initial enrollment requires a valid {AgentRegistrationOptions.EnrollmentTokenVariable} value.");
         }
 
-        var registration = await _registrationService.RegisterAsync(systemInformation, cancellationToken);
+        var systemInformation = _systemInformationCollector.Collect();
+        var registration = await _registrationService.RegisterAsync(systemInformation, enrollmentToken!, cancellationToken);
 
         if (!registration.Succeeded)
         {
-            _logger.LogWarning(
-                "Endpoint registration was not completed. Reason: {Reason}",
-                registration.FailureReason);
-            return;
+            throw new InvalidOperationException($"Endpoint enrollment failed. {registration.FailureReason}");
         }
 
         _logger.LogInformation(

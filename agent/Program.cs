@@ -25,11 +25,11 @@ builder.Services
 builder.Services
     .AddOptions<AgentRegistrationOptions>()
     .Bind(builder.Configuration.GetSection(AgentRegistrationOptions.SectionName))
+    .PostConfigure(options => options.LoadEnrollmentToken())
     .ValidateDataAnnotations()
     .Validate(
-        options => Uri.TryCreate(options.BackendBaseUrl, UriKind.Absolute, out var uri)
-            && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps),
-        "Registration:BackendBaseUrl must use HTTP or HTTPS.")
+        options => options.AcceptsBackendUrl(builder.Environment.IsDevelopment()),
+        "Registration:BackendBaseUrl must use HTTPS. Direct loopback HTTP requires explicit development opt-in.")
     .ValidateOnStart();
 
 builder.Services
@@ -76,19 +76,24 @@ builder.Services.AddHttpClient<IAgentRegistrationClient, AgentRegistrationClient
     var options = serviceProvider.GetRequiredService<IOptions<AgentRegistrationOptions>>().Value;
     client.BaseAddress = new Uri($"{options.BackendBaseUrl.TrimEnd('/')}/");
     client.Timeout = TimeSpan.FromSeconds(options.TimeoutSeconds);
-});
+    client.MaxResponseContentBufferSize = 64 * 1024;
+}).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
+  .RedactLoggedHeaders(_ => true);
 builder.Services.AddHttpClient<IAgentHeartbeatClient, AgentHeartbeatClient>((serviceProvider, client) =>
 {
     var options = serviceProvider.GetRequiredService<IOptions<AgentRegistrationOptions>>().Value;
     client.BaseAddress = new Uri($"{options.BackendBaseUrl.TrimEnd('/')}/");
     client.Timeout = TimeSpan.FromSeconds(options.TimeoutSeconds);
-});
+}).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
+  .RedactLoggedHeaders(_ => true);
 builder.Services.AddHttpClient<IAgentEventClient, AgentEventClient>((serviceProvider, client) =>
 {
     var options = serviceProvider.GetRequiredService<IOptions<AgentRegistrationOptions>>().Value;
     client.BaseAddress = new Uri($"{options.BackendBaseUrl.TrimEnd('/')}/");
     client.Timeout = TimeSpan.FromSeconds(options.TimeoutSeconds);
-});
+}).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
+  .RedactLoggedHeaders(_ => true);
+builder.Services.Configure<HostOptions>(options => options.ServicesStartConcurrently = false);
 builder.Services.AddHostedService<AgentHostedService>();
 builder.Services.AddHostedService<HeartbeatHostedService>();
 builder.Services.AddHostedService<ProcessMonitoringHostedService>();

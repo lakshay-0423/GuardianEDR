@@ -8,7 +8,9 @@
     "dev": "nodemon src/server.js",
     "start": "node src/server.js",
     "prisma:generate": "prisma generate",
-    "prisma:migrate": "prisma migrate dev"
+    "prisma:migrate": "prisma migrate dev",
+    "test": "node --test test/enrollment.unit.test.js",
+    "test:integration": "node --test test/enrollment.integration.test.js"
   },
   "engines": {
     "node": ">=20.0.0"

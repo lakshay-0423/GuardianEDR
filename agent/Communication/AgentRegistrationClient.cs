@@ -9,14 +9,17 @@ public sealed class AgentRegistrationClient(HttpClient httpClient) : IAgentRegis
 
     public async Task<AgentRegistrationResponse> RegisterAsync(
         AgentRegistrationRequest registrationRequest,
+        string enrollmentToken,
         CancellationToken cancellationToken)
     {
         try
         {
-            using var response = await httpClient.PostAsJsonAsync(
-                RegistrationPath,
-                registrationRequest,
-                cancellationToken);
+            using var request = new HttpRequestMessage(HttpMethod.Post, RegistrationPath)
+            {
+                Content = JsonContent.Create(registrationRequest)
+            };
+            request.Headers.Add("X-Enrollment-Token", enrollmentToken);
+            using var response = await httpClient.SendAsync(request, cancellationToken);
 
             if (!response.IsSuccessStatusCode)
             {
@@ -31,9 +34,11 @@ public sealed class AgentRegistrationClient(HttpClient httpClient) : IAgentRegis
 
             if (payload is null
                 || !payload.Success
-                || string.IsNullOrWhiteSpace(registrationData?.AgentId)
+                || !Guid.TryParse(registrationData?.AgentId, out var agentId)
+                || agentId == Guid.Empty
+                || registrationData is null
                 || string.IsNullOrWhiteSpace(registrationData.AgentToken)
-                || registrationData.HeartbeatInterval <= 0)
+                || registrationData.HeartbeatInterval is < 30 or > 86_400)
             {
                 return AgentRegistrationResponse.Failure("Registration endpoint returned an invalid response.");
             }

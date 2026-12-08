@@ -1,62 +1,5 @@
-const crypto = require('crypto');
-
 const prisma = require('../config/prisma');
-const env = require('../config/env');
-const { signAgentToken } = require('../utils/agentTokens');
 const HttpError = require('../utils/httpError');
-const { publishEndpointOnline, publishHeartbeatUpdate } = require('../websocket');
-
-const registerEndpoint = async ({
-  agentVersion,
-  architecture,
-  deviceUuid,
-  hostname,
-  operatingSystem,
-  username,
-}) => {
-  const endpointData = {
-    agentVersion,
-    architecture,
-    hostname,
-    osName: operatingSystem,
-    status: 'ONLINE',
-    lastSeenAt: new Date(),
-    username,
-  };
-
-  const existingEndpoint = await prisma.endpoint.findUnique({
-    where: { deviceUuid },
-  });
-
-  const endpoint = existingEndpoint
-    ? await prisma.endpoint.update({
-      where: { id: existingEndpoint.id },
-      data: endpointData,
-    })
-    : await prisma.endpoint.create({
-      data: {
-        ...endpointData,
-        agentId: crypto.randomUUID(),
-        deviceUuid,
-      },
-    });
-
-  const agentToken = signAgentToken({
-    agentId: endpoint.agentId,
-    deviceUuid: endpoint.deviceUuid,
-    endpointId: endpoint.id,
-  });
-
-  if (!existingEndpoint || existingEndpoint.status !== 'ONLINE') {
-    publishEndpointOnline(endpoint);
-  }
-
-  return {
-    agentId: endpoint.agentId,
-    agentToken,
-    heartbeatInterval: env.AGENT_HEARTBEAT_INTERVAL_SECONDS,
-  };
-};
 
 const recordHeartbeat = async ({ agentId, deviceUuid, endpointId }, {
   cpuUsage,
@@ -68,10 +11,10 @@ const recordHeartbeat = async ({ agentId, deviceUuid, endpointId }, {
       id: endpointId,
       agentId,
       deviceUuid,
+      ownerId: { not: null },
     },
     select: {
       id: true,
-      status: true,
     },
   });
 
@@ -97,11 +40,6 @@ const recordHeartbeat = async ({ agentId, deviceUuid, endpointId }, {
     },
   });
 
-  if (endpoint.status !== 'ONLINE') {
-    publishEndpointOnline(updatedEndpoint);
-  }
-
-  publishHeartbeatUpdate(updatedEndpoint);
   return updatedEndpoint;
 };
 
@@ -115,6 +53,7 @@ const ingestEvent = async ({ agentId, deviceUuid, endpointId }, {
       id: endpointId,
       agentId,
       deviceUuid,
+      ownerId: { not: null },
     },
     select: { id: true },
   });
@@ -143,5 +82,4 @@ const ingestEvent = async ({ agentId, deviceUuid, endpointId }, {
 module.exports = {
   ingestEvent,
   recordHeartbeat,
-  registerEndpoint,
 };

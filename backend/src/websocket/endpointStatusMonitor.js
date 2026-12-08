@@ -4,7 +4,6 @@ const { markInactiveEndpointsOffline } = require('../services/endpointStatus.ser
 const createEndpointStatusMonitor = ({
   checkIntervalSeconds,
   offlineThresholdSeconds,
-  onEndpointOffline,
 }) => {
   let isRunning = false;
   let interval;
@@ -17,8 +16,7 @@ const createEndpointStatusMonitor = ({
     isRunning = true;
 
     try {
-      const offlineEndpoints = await markInactiveEndpointsOffline(offlineThresholdSeconds);
-      offlineEndpoints.forEach(onEndpointOffline);
+      await markInactiveEndpointsOffline(offlineThresholdSeconds);
     } catch (error) {
       logger.error('Endpoint status monitor failed', { message: error.message });
     } finally {

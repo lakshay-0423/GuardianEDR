@@ -8,15 +8,22 @@ public sealed class WindowsAgentCredentialStore : IAgentCredentialStore
 {
     private const string CredentialsFileName = "agent-credentials.dat";
     private const string StorageDirectoryName = "GuardianEDR";
+    private readonly string _storageDirectory;
+
+    public WindowsAgentCredentialStore() : this(Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        StorageDirectoryName))
+    {
+    }
+
+    internal WindowsAgentCredentialStore(string storageDirectory)
+    {
+        _storageDirectory = storageDirectory;
+    }
 
     public async Task<AgentCredentialLoadResult> LoadAsync(CancellationToken cancellationToken)
     {
         var credentialsPath = GetCredentialsPath();
-
-        if (!File.Exists(credentialsPath))
-        {
-            return AgentCredentialLoadResult.Missing();
-        }
 
         byte[]? protectedCredentials = null;
         byte[]? plaintext = null;
@@ -74,8 +81,7 @@ public sealed class WindowsAgentCredentialStore : IAgentCredentialStore
 
     public async Task StoreAsync(AgentCredentials credentials, CancellationToken cancellationToken)
     {
-        var storageDirectory = GetStorageDirectory();
-        Directory.CreateDirectory(storageDirectory);
+        Directory.CreateDirectory(_storageDirectory);
 
         var plaintext = JsonSerializer.SerializeToUtf8Bytes(credentials);
         var protectedCredentials = ProtectedData.Protect(
@@ -85,7 +91,7 @@ public sealed class WindowsAgentCredentialStore : IAgentCredentialStore
         CryptographicOperations.ZeroMemory(plaintext);
 
         var credentialsPath = GetCredentialsPath();
-        var temporaryPath = Path.Combine(storageDirectory, $"{CredentialsFileName}.{Guid.NewGuid():N}.tmp");
+        var temporaryPath = Path.Combine(_storageDirectory, $"{CredentialsFileName}.{Guid.NewGuid():N}.tmp");
 
         try
         {
@@ -103,13 +109,7 @@ public sealed class WindowsAgentCredentialStore : IAgentCredentialStore
         }
     }
 
-    private static string GetStorageDirectory() => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        StorageDirectoryName);
-
-    private static string GetCredentialsPath() => Path.Combine(
-        GetStorageDirectory(),
-        CredentialsFileName);
+    private string GetCredentialsPath() => Path.Combine(_storageDirectory, CredentialsFileName);
 
     private static bool IsValid(AgentCredentials? credentials) => credentials is
     {

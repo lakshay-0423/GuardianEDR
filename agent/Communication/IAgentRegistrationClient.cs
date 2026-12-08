@@ -6,5 +6,6 @@ public interface IAgentRegistrationClient
 {
     Task<AgentRegistrationResponse> RegisterAsync(
         AgentRegistrationRequest registrationRequest,
+        string enrollmentToken,
         CancellationToken cancellationToken);
 }

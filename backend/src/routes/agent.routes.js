@@ -2,6 +2,7 @@ const express = require('express');
 
 const agentController = require('../controllers/agent.controller');
 const authenticateAgent = require('../middleware/authenticateAgent');
+const { requireEnrollmentToken } = require('../middleware/enrollmentSecurity');
 const validateBody = require('../middleware/validate');
 const {
   agentHeartbeatSchema,
@@ -11,7 +12,7 @@ const {
 
 const router = express.Router();
 
-router.post('/register', validateBody(agentRegisterSchema), agentController.register);
+router.post('/register', requireEnrollmentToken, validateBody(agentRegisterSchema), agentController.register);
 router.post('/heartbeat', authenticateAgent, validateBody(agentHeartbeatSchema), agentController.heartbeat);
 router.post('/events', authenticateAgent, validateBody(agentProcessEventSchema), agentController.ingestEvent);
 

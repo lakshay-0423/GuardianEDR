@@ -6,7 +6,7 @@ Guardian EDR is an endpoint detection and response platform with a Node.js API, 
 
 - `backend/` — Express API, Prisma schema, PostgreSQL migrations, and WebSocket server.
 - `frontend/` — Vite and React dashboard.
-- `agent/` — Windows .NET endpoint agent foundation.
+- `agent/` — Windows .NET endpoint agent, enrollment, heartbeat, and process and file collectors.
 
 ## Local development
 
@@ -16,7 +16,7 @@ Guardian EDR is an endpoint detection and response platform with a Node.js API, 
    ```bash
    cd backend
    npm install
-   npm run prisma:migrate
+   npx prisma migrate deploy
    npm run dev
    ```
 
@@ -30,14 +30,15 @@ Guardian EDR is an endpoint detection and response platform with a Node.js API, 
 
 The dashboard development server runs on port 5173 and proxies API and WebSocket requests to the backend on port 3000.
 
-4. Build and run the Windows agent:
+4. Build the Windows agent:
 
    ```bash
    cd agent
    dotnet restore
    dotnet build
-   dotnet run
    ```
 
 Agent settings are in `agent/appsettings.json`. Environment variables prefixed with
 `GUARDIAN_AGENT_` override settings, for example `GUARDIAN_AGENT_Agent__ServiceName`.
+See [Secure endpoint enrollment](docs/enrollment.md) for the Windows startup workflow,
+development HTTP opt-in, migration, and regression tests.

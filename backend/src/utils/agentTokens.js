@@ -27,6 +27,7 @@ const signAgentToken = ({ agentId, deviceUuid, endpointId }) => jwt.sign(
 );
 
 const verifyAgentToken = (token) => jwt.verify(token, getAgentSecret(), {
+  algorithms: ['HS256'],
   audience: 'guardian-edr-agent',
   issuer: 'guardian-edr',
 });
