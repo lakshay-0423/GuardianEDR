@@ -2,10 +2,12 @@ const agentService = require('../services/agent.service');
 const enrollmentService = require('../services/enrollment.service');
 const logger = require('../config/logger');
 const asyncHandler = require('../utils/asyncHandler');
+const { publish } = require('../websocket/publications');
 
 const register = asyncHandler(async (req, res) => {
   const { endpointId, ...registration } = await enrollmentService.registerEndpoint(req.enrollmentToken, req.body);
   logger.info('Endpoint enrolled', { endpointId });
+  publish('endpoint.registered', endpointId);
 
   res.status(201).json({
     success: true,
@@ -16,6 +18,7 @@ const register = asyncHandler(async (req, res) => {
 
 const heartbeat = asyncHandler(async (req, res) => {
   const endpoint = await agentService.recordHeartbeat(req.agent, req.body);
+  publish('heartbeat.update', endpoint.id);
 
   res.status(200).json({
     success: true,

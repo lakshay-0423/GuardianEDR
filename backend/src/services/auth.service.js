@@ -5,6 +5,7 @@ const env = require('../config/env');
 const prisma = require('../config/prisma');
 const HttpError = require('../utils/httpError');
 const { requireDashboardUserId } = require('../utils/dashboardIdentity');
+const { invalidSession, isRevoking, lockSession, revokeSession } = require('./dashboardSession.service');
 const {
   getRefreshTokenExpiry,
   hashToken,
@@ -28,25 +29,33 @@ const authenticateRefreshToken = (refreshToken) => {
       throw new Error('Invalid refresh token payload');
     }
 
+    requireDashboardUserId(payload.sub);
+    requireDashboardUserId(payload.sid);
     return payload;
   } catch {
     throw new HttpError(401, 'Invalid or expired refresh token');
   }
 };
 
-const createTokenPair = async (userId, database = prisma) => {
-  const accessToken = signAccessToken(userId);
-  const refreshToken = signRefreshToken(userId);
+const createTokenPair = async ({ id: sessionId, userId, expiresAt }, database) => {
+  const accessToken = signAccessToken(userId, sessionId);
+  const refreshToken = signRefreshToken(userId, sessionId);
 
   await database.refreshToken.create({
     data: {
       userId,
+      sessionId,
       tokenHash: hashToken(refreshToken),
-      expiresAt: getRefreshTokenExpiry(),
+      expiresAt,
     },
   });
 
   return { accessToken, refreshToken };
+};
+
+const createSession = async (userId, database) => {
+  const session = await database.dashboardSession.create({ data: { userId, expiresAt: getRefreshTokenExpiry() } });
+  return createTokenPair(session, database);
 };
 
 const register = async ({ email, password }) => {
@@ -59,7 +68,7 @@ const register = async ({ email, password }) => {
         select: publicUserFields,
       });
 
-      const tokens = await createTokenPair(user.id, transaction);
+      const tokens = await createSession(user.id, transaction);
       return { user, tokens };
     });
   } catch (error) {
@@ -89,39 +98,26 @@ const login = async ({ email, password }) => {
   }
 
   const { passwordHash, ...publicUser } = user;
-  const tokens = await createTokenPair(user.id);
+  const tokens = await prisma.$transaction((transaction) => createSession(user.id, transaction));
 
   return { user: publicUser, tokens };
 };
 
 const refresh = async (refreshToken) => {
   const payload = authenticateRefreshToken(refreshToken);
-  const currentTime = new Date();
   const tokenHash = hashToken(refreshToken);
 
-  const storedToken = await prisma.refreshToken.findUnique({
-    where: { tokenHash },
-    select: {
-      id: true,
-      userId: true,
-      expiresAt: true,
-      revokedAt: true,
-    },
-  });
-
-  if (
-    !storedToken
-    || storedToken.userId !== payload.sub
-    || storedToken.revokedAt
-    || storedToken.expiresAt <= currentTime
-  ) {
-    throw new HttpError(401, 'Invalid or expired refresh token');
-  }
-
   return prisma.$transaction(async (transaction) => {
+    const session = await lockSession(transaction, payload.sid, payload.sub);
+    const currentTime = new Date();
+    if (!session || session.revokedAt || session.expiresAt <= currentTime || isRevoking(payload.sid)) {
+      throw invalidSession();
+    }
     const revocation = await transaction.refreshToken.updateMany({
       where: {
-        id: storedToken.id,
+        tokenHash,
+        sessionId: session.id,
+        userId: session.userId,
         revokedAt: null,
         expiresAt: { gt: currentTime },
       },
@@ -132,18 +128,18 @@ const refresh = async (refreshToken) => {
       throw new HttpError(401, 'Invalid or expired refresh token');
     }
 
-    return createTokenPair(storedToken.userId, transaction);
+    return createTokenPair(session, transaction);
   });
 };
 
 const logout = async (refreshToken) => {
-  await prisma.refreshToken.updateMany({
-    where: {
-      tokenHash: hashToken(refreshToken),
-      revokedAt: null,
-    },
-    data: { revokedAt: new Date() },
+  let payload;
+  try { payload = authenticateRefreshToken(refreshToken); } catch { return; }
+  const match = await prisma.refreshToken.findFirst({
+    where: { tokenHash: hashToken(refreshToken), sessionId: payload.sid, userId: payload.sub },
+    select: { id: true },
   });
+  if (match) await revokeSession(payload.sid, payload.sub);
 };
 
 const getCurrentUser = async (userId) => {

@@ -44,3 +44,5 @@ See [Secure endpoint enrollment](docs/enrollment.md) for the Windows startup wor
 development HTTP opt-in, migration, and regression tests.
 See [Dashboard REST authorization](docs/authorization.md) for owner-based visibility,
 API behavior, and authorization regression tests.
+See [WebSocket security](docs/websocket-security.md) for real-time dashboard setup and
+the dashboard session migration.

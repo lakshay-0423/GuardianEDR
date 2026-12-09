@@ -2,6 +2,7 @@ const HttpError = require('../utils/httpError');
 const asyncHandler = require('../utils/asyncHandler');
 const { verifyAccessToken } = require('../utils/authTokens');
 const { requireDashboardUserId } = require('../utils/dashboardIdentity');
+const { requireActiveSession } = require('../services/dashboardSession.service');
 
 const authenticate = asyncHandler(async (req, res, next) => {
   const [, token] = req.get('authorization')?.match(/^Bearer ([\w-]+\.[\w-]+\.[\w-]+)$/i) ?? [];
@@ -10,6 +11,7 @@ const authenticate = asyncHandler(async (req, res, next) => {
     throw new HttpError(401, 'Authentication token is required');
   }
 
+  let identity;
   try {
     const payload = verifyAccessToken(token);
 
@@ -17,11 +19,17 @@ const authenticate = asyncHandler(async (req, res, next) => {
       throw new Error('Invalid access token payload');
     }
 
-    req.auth = { userId: requireDashboardUserId(payload.sub) };
-    return next();
+    identity = {
+      userId: requireDashboardUserId(payload.sub),
+      sessionId: requireDashboardUserId(payload.sid),
+      accessExpiresAt: payload.exp * 1000,
+    };
   } catch {
     throw new HttpError(401, 'Invalid or expired access token');
   }
+  const session = await requireActiveSession(identity.sessionId, identity.userId);
+  req.auth = { ...identity, sessionExpiresAt: session.expiresAt.getTime() };
+  return next();
 });
 
 module.exports = authenticate;

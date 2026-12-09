@@ -90,14 +90,14 @@ const prismaMigrate = (action, url, schemaPath = schema) => {
   }
 };
 
-const previousMigrationSchema = () => {
+const previousMigrationSchema = (beforeMigration = migrationName) => {
   const folder = mkdtempSync(path.join(tmpdir(), 'guardian-enrollment-migrations-'));
   const migrations = path.join(folder, 'migrations');
   const source = path.join(root, 'prisma', 'migrations');
   mkdirSync(migrations);
   cpSync(schema, path.join(folder, 'schema.prisma'));
   for (const name of readdirSync(source)) {
-    if (name === 'migration_lock.toml' || name < migrationName) {
+    if (name === 'migration_lock.toml' || name < beforeMigration) {
       cpSync(path.join(source, name), path.join(migrations, name), { recursive: true });
     }
   }

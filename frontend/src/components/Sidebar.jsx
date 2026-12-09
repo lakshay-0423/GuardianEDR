@@ -19,10 +19,6 @@ const Sidebar = () => {
       </a>
     </nav>
 
-    <div className="sidebar__footer">
-      <span className="status-dot" aria-hidden="true" />
-      Platform protected
-    </div>
   </aside>
   );
 };

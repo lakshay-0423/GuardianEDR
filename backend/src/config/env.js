@@ -1,6 +1,13 @@
 const { z } = require('zod');
 const { isIP } = require('node:net');
 const secondsPerUnit = { s: 1, m: 60, h: 3600, d: 86400 };
+const integer = (minimum, maximum, fallback) => z.coerce.number().int().min(minimum).max(maximum).default(fallback);
+const validOrigin = (value) => {
+  try {
+    const url = new URL(value);
+    return ['http:', 'https:'].includes(url.protocol) && value === url.origin;
+  } catch { return false; }
+};
 
 const environmentSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
@@ -25,7 +32,25 @@ const environmentSchema = z.object({
   ENDPOINT_STATUS_CHECK_INTERVAL_SECONDS: z.coerce.number().int().min(1).max(3600).default(60),
   ENROLLMENT_ALLOW_LOOPBACK_HTTP: z.enum(['true', 'false']).default('false').transform((value) => value === 'true'),
   ENROLLMENT_TRUSTED_PROXY_IP: z.string().refine((value) => isIP(value) !== 0, 'Expected a proxy IP address').optional(),
+  WS_ALLOWED_ORIGINS: z.string().default('http://localhost:5173,http://127.0.0.1:5173')
+    .transform((value) => value.split(',').map((origin) => origin.trim()))
+    .refine((origins) => origins.length <= 32 && origins.every(validOrigin), 'Expected exact HTTP(S) origins'),
+  WS_TICKET_SECONDS: integer(1, 60, 30),
+  WS_TICKET_LIMIT: integer(1, 10000, 512),
+  WS_USER_TICKETS: integer(1, 100, 8),
+  WS_TICKETS_PER_MINUTE: integer(1, 120, 24),
+  WS_CONNECTION_LIMIT: integer(1, 2000, 256),
+  WS_PENDING_LIMIT: integer(1, 200, 32),
+  WS_USER_CONNECTIONS: integer(1, 50, 5),
+  WS_AUTH_TIMEOUT_MS: integer(100, 10000, 5000),
+  WS_MAX_PAYLOAD_BYTES: integer(256, 16384, 4096),
+  WS_MAX_BUFFER_BYTES: integer(256, 1048576, 262144),
+  WS_PING_INTERVAL_MS: integer(100, 60000, 30000),
+  WS_MAX_AGE_SECONDS: integer(1, 86400, 1800),
 }).superRefine((environment, context) => {
+  if (environment.NODE_ENV === 'production' && environment.WS_ALLOWED_ORIGINS?.some((origin) => !origin.startsWith('https://'))) {
+    context.addIssue({ code: 'custom', path: ['WS_ALLOWED_ORIGINS'], message: 'Production origins must use HTTPS' });
+  }
   if (!environment.JWT_ACCESS_SECRET && !environment.JWT_SECRET) {
     context.addIssue({
       code: z.ZodIssueCode.custom,

@@ -1,20 +1,8 @@
 const { PrismaClient } = require('@prisma/client');
 
-const { emitAlertCreated } = require('./prismaEvents');
-
 const globalForPrisma = global;
 
-const createPrismaClient = () => new PrismaClient().$extends({
-  query: {
-    alert: {
-      create: async ({ args, query }) => {
-        const alert = await query(args);
-        emitAlertCreated(alert);
-        return alert;
-      },
-    },
-  },
-});
+const createPrismaClient = () => new PrismaClient();
 
 const prisma = globalForPrisma.prisma ?? createPrismaClient();
 

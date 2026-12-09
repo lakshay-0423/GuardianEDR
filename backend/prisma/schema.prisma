@@ -36,6 +36,7 @@ model User {
   endpoints     Endpoint[]
   refreshTokens RefreshToken[]
   enrollmentTokens EnrollmentToken[]
+  dashboardSessions DashboardSession[]
 
   @@index([createdAt])
 }
@@ -110,6 +111,21 @@ model RefreshToken {
   revokedAt DateTime? @db.Timestamptz(3)
   createdAt DateTime  @default(now()) @db.Timestamptz(3)
   user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  sessionId String?   @db.Uuid
+  session   DashboardSession? @relation(fields: [sessionId], references: [id], onDelete: SetNull)
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@index([sessionId])
+}
+
+model DashboardSession {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @db.Uuid
+  expiresAt DateTime @db.Timestamptz(3)
+  revokedAt DateTime? @db.Timestamptz(3)
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  refreshTokens RefreshToken[]
 
   @@index([userId])
   @@index([expiresAt])

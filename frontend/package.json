@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "vite build",
     "lint": "oxlint",
-    "test": "node --test test/session.test.js",
+    "test": "node --test test/session.test.js test/websocket.test.js",
     "preview": "vite preview"
   },
   "dependencies": {

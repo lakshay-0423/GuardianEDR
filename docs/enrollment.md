@@ -18,7 +18,7 @@ Configure `AGENT_JWT_SECRET` before issuing enrollment tokens. Keep the current 
 
 Coordinate the backend migration and Windows agent upgrade. Existing agents with valid credentials on owned endpoints can continue authenticating. Ownerless devices and their stored data are preserved. Ordinary enrollment cannot claim them or issue credentials for them. Their existing credentials cannot send heartbeat or telemetry, and dashboard REST views exclude their records. Review provenance and ownership through an authorized administrator and plan secure credential recovery before any administrative ownership migration. There is no public claiming API.
 
-Endpoint, heartbeat and alert WebSocket messages are temporarily paused for all dashboard users. The server still handles socket connections and marks stale endpoints offline. Reload the dashboard for fresh data. R2 covers broader REST authorization and R3 covers recipient-scoped socket delivery and authentication lifecycle.
+Enrollment, heartbeat, offline and alert notifications use the owner-scoped WebSocket channel described in the R3 guide. REST remains authoritative. [WebSocket security](websocket-security.md)
 
 ## Transport
 

@@ -1,5 +1,6 @@
 const logger = require('../config/logger');
 const { markInactiveEndpointsOffline } = require('../services/endpointStatus.service');
+const { publish } = require('./publications');
 
 const createEndpointStatusMonitor = ({
   checkIntervalSeconds,
@@ -16,7 +17,8 @@ const createEndpointStatusMonitor = ({
     isRunning = true;
 
     try {
-      await markInactiveEndpointsOffline(offlineThresholdSeconds);
+      const endpoints = await markInactiveEndpointsOffline(offlineThresholdSeconds);
+      for (const { id } of endpoints) publish('endpoint.offline', id);
     } catch (error) {
       logger.error('Endpoint status monitor failed', { message: error.message });
     } finally {

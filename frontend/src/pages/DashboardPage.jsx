@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { apiRequest } from '../api/client';
 import useAuth from '../auth/useAuth';
@@ -6,13 +6,7 @@ import LoadingState from '../components/LoadingState';
 import DashboardLayout from '../components/DashboardLayout';
 import StatCard from '../components/StatCard';
 import useDashboardSocket from '../websocket/useDashboardSocket';
-
-const dashboardEvents = new Set([
-  'endpoint.online',
-  'endpoint.offline',
-  'heartbeat.update',
-  'alert.created',
-]);
+import { createRefreshQueue } from '../websocket/dashboardSocket';
 
 const formatLastSeen = (dateTime) => {
   if (!dateTime) {
@@ -32,6 +26,7 @@ const DashboardPage = () => {
   const [error, setError] = useState('');
   const [isLoading, setIsLoading] = useState(true);
   const [isSigningOut, setIsSigningOut] = useState(false);
+  const refresh = useRef(null);
 
   const loadDashboard = useCallback(async ({ showLoading = true } = {}) => {
     setError('');
@@ -60,16 +55,15 @@ const DashboardPage = () => {
   }, []);
 
   useEffect(() => {
-    loadDashboard();
+    const queue = createRefreshQueue(loadDashboard);
+    refresh.current = queue;
+    queue.request(true);
+    return () => queue.stop();
   }, [loadDashboard]);
 
-  const handleDashboardEvent = useCallback((event) => {
-    if (dashboardEvents.has(event.event)) {
-      loadDashboard({ showLoading: false });
-    }
-  }, [loadDashboard]);
+  const reconcile = useCallback(() => refresh.current?.request(), []);
 
-  const connectionStatus = useDashboardSocket(handleDashboardEvent);
+  const connectionStatus = useDashboardSocket(reconcile, reconcile);
 
   const handleLogout = async () => {
     setIsSigningOut(true);
@@ -94,7 +88,7 @@ const DashboardPage = () => {
               <h2>We could not load your dashboard.</h2>
               <p>{error}</p>
             </div>
-            <button className="button button--primary" type="button" onClick={loadDashboard}>
+            <button className="button button--primary" type="button" onClick={() => refresh.current?.request(true)}>
               Try again
             </button>
           </section>

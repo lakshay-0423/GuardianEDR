@@ -32,4 +32,4 @@ npm.cmd run test:authorization
 
 Run `npm.cmd run test:integration` with the separate R1 fixture URLs for the enrollment regression suite. From `frontend/`, run `npm.cmd test` for the mocked-fetch session regressions, `npm.cmd run lint` and `npm.cmd run build`.
 
-Inventory remains unpaginated. Event reads cap page size but use offset pagination, which can become expensive for large histories. Dashboard WebSocket endpoint and alert broadcasts remain paused pending R3 work on delivery, origin policy and connection credential handling.
+Inventory remains unpaginated. Event reads cap page size but use offset pagination, which can become expensive for large histories. R3 applies the same endpoint owner filter to WebSocket notifications. [WebSocket security](websocket-security.md)

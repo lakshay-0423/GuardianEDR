@@ -79,7 +79,7 @@ const signup = async () => {
 before(async () => {
   [freshUrl, upgradeUrl] = await openFixtures();
   prismaMigrate('deploy', freshUrl);
-  assert.match(prismaMigrate('status', freshUrl), /6 migrations found/);
+  assert.match(prismaMigrate('status', freshUrl), /up to date/i);
   prismaMigrate('deploy', upgradeUrl, previousMigrationSchema());
 
   upgrade = new PrismaClient({ datasourceUrl: upgradeUrl });
@@ -94,10 +94,11 @@ before(async () => {
   });
   const refresh = await upgrade.refreshToken.create({
     data: { userId: owner.id, tokenHash: 'fixture', expiresAt: new Date(Date.now() + 60000) },
+    select: { id: true, userId: true, tokenHash: true, expiresAt: true, revokedAt: true, createdAt: true },
   });
-  legacy = { owner, endpoint, ownedEndpoint, savedEvent, alert, refresh };
+  legacy = { owner, endpoint, ownedEndpoint, savedEvent, alert, refresh: { ...refresh, sessionId: null } };
   prismaMigrate('deploy', upgradeUrl);
-  assert.match(prismaMigrate('status', upgradeUrl), /6 migrations found/);
+  assert.match(prismaMigrate('status', upgradeUrl), /up to date/i);
 
   Object.assign(process.env, {
     DATABASE_URL: freshUrl,
@@ -414,16 +415,11 @@ test('legacy ownerless endpoints cannot enroll, send data, or appear in authenti
   assert.equal(await prisma.alert.count({ where: { endpointId: endpoint.id } }), 1);
 });
 
-test('dashboard sockets reject the bootstrap secret and emit no endpoint or alert broadcasts', { timeout: 10000 }, async () => {
+test('dashboard sockets reject bootstrap secrets in URLs and offline monitoring still runs', { timeout: 10000 }, async () => {
   const token = await issue(userB);
   const wsUrl = base.replace('http:', 'ws:') + '/ws?token=';
   const rejected = new WebSocket(wsUrl + token.token);
-  await assert.rejects(once(rejected, 'open'), /401/);
-  const clients = [userA, userB].map(({ bearer }) => new WebSocket(wsUrl + bearer));
-  const messages = [];
-  for (const client of clients) client.on('message', (message) => messages.push(String(message)));
-  try {
-    await Promise.all(clients.map((client) => once(client, 'open')));
+  await assert.rejects(once(rejected, 'open'), /404/);
     const input = inventory();
     const response = await enroll(token.token, input);
     assert.equal(response.status, 201);
@@ -437,15 +433,6 @@ test('dashboard sockets reject the bootstrap secret and emit no endpoint or aler
       assert.ok(Date.now() < timeout, 'offline monitor did not transition the fixture');
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
-    await Promise.all(clients.map((client) => {
-      const pong = once(client, 'pong');
-      client.ping('fixture');
-      return pong;
-    }));
-    assert.deepEqual(messages, []);
-  } finally {
-    for (const client of clients) client.terminate();
-  }
 });
 
 test('captured application logs omit issued enrollment and agent secrets', () => {

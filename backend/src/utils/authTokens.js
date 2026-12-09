@@ -20,8 +20,8 @@ const durationInMilliseconds = (duration) => {
   return amount * multipliers[unit];
 };
 
-const signAccessToken = (userId) => jwt.sign(
-  { type: 'access' },
+const signAccessToken = (userId, sessionId) => jwt.sign(
+  { type: 'access', sid: sessionId },
   env.JWT_ACCESS_SECRET,
   {
     ...tokenOptions,
@@ -30,8 +30,8 @@ const signAccessToken = (userId) => jwt.sign(
   },
 );
 
-const signRefreshToken = (userId) => jwt.sign(
-  { type: 'refresh', jti: crypto.randomUUID() },
+const signRefreshToken = (userId, sessionId) => jwt.sign(
+  { type: 'refresh', sid: sessionId, jti: crypto.randomUUID() },
   env.JWT_REFRESH_SECRET,
   {
     ...tokenOptions,
