@@ -26,7 +26,27 @@ var checks = new (string Name, Func<Task> Run)[]
     ("successful enrollment serializes inventory and persists credentials via DPAPI", CheckPersistence),
     ("stored credentials bypass enrollment and inventory collection", CheckStoredCredentials),
     ("persistence failure keeps dependent workers stopped", CheckPersistenceFailure),
+    ("corrupt DPAPI data cannot become an authenticated session", CheckCorruptedCredentials),
 };
+if (args is ["--list"])
+{
+    foreach (var check in checks) Console.WriteLine(check.Name);
+    return 0;
+}
+if (args is ["--filter", var filter])
+{
+    checks = checks.Where(check => check.Name.Contains(filter, StringComparison.OrdinalIgnoreCase)).ToArray();
+}
+else if (args.Length != 0)
+{
+    Console.Error.WriteLine("Use --list or --filter <name>.");
+    return 1;
+}
+if (checks.Length == 0)
+{
+    Console.Error.WriteLine("No Windows enrollment checks matched.");
+    return 1;
+}
 var failures = 0;
 foreach (var (name, run) in checks)
 {
@@ -46,6 +66,16 @@ return failures == 0 ? 0 : 1;
 
 static string GenerateToken() => Convert.ToBase64String(RandomNumberGenerator.GetBytes(32))
     .TrimEnd('=').Replace('+', '-').Replace('/', '_');
+
+static async Task CheckCorruptedCredentials()
+{
+    using var fixtureDirectory = new TestDirectory();
+    var store = new WindowsAgentCredentialStore(fixtureDirectory.Path);
+    await File.WriteAllTextAsync(Path.Combine(fixtureDirectory.Path, "agent-credentials.dat"), "synthetic corrupt payload");
+    var loaded = await store.LoadAsync(default);
+    Require(loaded.Status == AgentCredentialLoadStatus.Corrupted && loaded.Credentials is null,
+        "Corrupt protected data must not return an agent credential.");
+}
 
 static Task CheckConfiguration()
 {

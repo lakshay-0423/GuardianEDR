@@ -1,7 +1,6 @@
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
-const { once } = require('node:events');
-const http = require('node:http');
+const { closeHttp, loopbackServer } = require('./httpFixture');
 const { after, before, test } = require('node:test');
 const jwt = require('jsonwebtoken');
 const { Transport } = require('winston');
@@ -101,10 +100,7 @@ before(async () => {
     }
   }());
   database = require('../src/config/prisma');
-  app = http.createServer(require('../src/app'));
-  app.listen(0, '127.0.0.1');
-  await once(app, 'listening');
-  base = `http://127.0.0.1:${app.address().port}`;
+  ({ server: app, base } = await loopbackServer(require('../src/app')));
 
   [a, b, c] = await Promise.all(['a', 'b', 'c'].map(signup));
   [a.online, a.offline, a.empty, b.online, b.second, legacy] = await Promise.all([
@@ -138,7 +134,7 @@ before(async () => {
 });
 
 after(async () => {
-  if (app?.listening) await new Promise((resolve) => app.close(resolve));
+  await closeHttp(app);
   await database?.$disconnect();
 });
 

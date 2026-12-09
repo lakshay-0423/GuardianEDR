@@ -7,3 +7,9 @@ obj/
 coverage/
 dist/
 *.log
+playwright-report/
+test-results/
+playwright/.auth/
+TestResults/
+*.trx
+agent-credentials.dat

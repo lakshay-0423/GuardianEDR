@@ -9,10 +9,11 @@
     "start": "node src/server.js",
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate dev",
-    "test": "node --test test/enrollment.unit.test.js test/authorization.unit.test.js test/websocket.unit.test.js",
-    "test:integration": "node --test test/enrollment.integration.test.js",
-    "test:authorization": "node --test test/authorization.integration.test.js",
-    "test:websocket": "node --test test/websocket.integration.test.js"
+    "test": "node --test test/enrollment.unit.test.js test/authorization.unit.test.js test/websocket.unit.test.js test/fixtureSafety.unit.test.js",
+    "test:integration": "node --test --test-timeout=90000 test/enrollment.integration.test.js",
+    "test:authorization": "node --test --test-timeout=90000 test/authorization.integration.test.js",
+    "test:websocket": "node --test --test-timeout=90000 test/websocket.integration.test.js",
+    "test:browser": "node --test test/dashboard.browser.test.js"
   },
   "engines": {
     "node": ">=20.0.0"

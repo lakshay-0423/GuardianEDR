@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const { once } = require('node:events');
-const http = require('node:http');
+const { closeHttp, loopbackServer } = require('./httpFixture');
 const { after, afterEach, before, test: runTest } = require('node:test');
 const { PrismaClient } = require('@prisma/client');
 const jwt = require('jsonwebtoken');
@@ -134,11 +134,8 @@ before(async () => {
     log(info, callback) { logs.push(JSON.stringify(info)); callback(); }
   }());
   database = require('../src/config/prisma');
-  server = http.createServer(require('../src/app'));
+  ({ server: server, base } = await loopbackServer(require('../src/app')));
   sockets = require('../src/websocket').initializeWebSocketServer(server);
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  base = `http://127.0.0.1:${server.address().port}`;
   websocket = base.replace('http:', 'ws:');
   fixtures = { a: credentials('a'), b: credentials('b'), c: credentials('c') };
   [a, b, c] = await Promise.all(Object.values(fixtures).map(signup));
@@ -155,7 +152,7 @@ before(async () => {
 after(async () => {
   sockets?.close();
   for (const client of socketClients) client.terminate();
-  if (server?.listening) await new Promise((resolve) => server.close(resolve));
+  await closeHttp(server);
   await database?.$disconnect();
 });
 afterEach(async () => {

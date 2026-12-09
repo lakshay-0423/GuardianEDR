@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "vite build",
     "lint": "oxlint",
-    "test": "node --test test/session.test.js test/websocket.test.js",
+    "test": "node --test test/session.test.js test/websocket.test.js test/components.test.js",
     "preview": "vite preview"
   },
   "dependencies": {
@@ -19,6 +19,7 @@
     "@types/react-dom": "^19.2.3",
     "@vitejs/plugin-react": "^6.0.4",
     "oxlint": "^1.75.0",
+    "playwright": "1.65.2",
     "vite": "^8.2.0"
   }
 }

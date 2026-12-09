@@ -1,4 +1,3 @@
-const prisma = require('../config/prisma');
 const HttpError = require('../utils/httpError');
 const logger = require('../config/logger');
 
@@ -9,6 +8,7 @@ const invalidSession = () => new HttpError(401, 'Dashboard session is no longer 
 
 const getActiveSessions = async (ids) => {
   if (ids.length === 0) return new Map();
+  const prisma = require('../config/prisma');
   const rows = await prisma.dashboardSession.findMany({
     where: { id: { in: ids }, revokedAt: null, expiresAt: { gt: new Date() } },
     select: { id: true, userId: true, expiresAt: true },
@@ -31,6 +31,7 @@ const lockSession = async (database, id, userId) => {
 };
 
 const revokeSession = async (id, userId) => {
+  const prisma = require('../config/prisma');
   pendingRevocations.set(id, (pendingRevocations.get(id) ?? 0) + 1);
   try {
     await prisma.$transaction(async (transaction) => {

@@ -46,3 +46,4 @@ See [Dashboard REST authorization](docs/authorization.md) for owner-based visibi
 API behavior, and authorization regression tests.
 See [WebSocket security](docs/websocket-security.md) for real-time dashboard setup and
 the dashboard session migration.
+See [Automated testing](docs/testing.md) for complete verification and fixture setup.

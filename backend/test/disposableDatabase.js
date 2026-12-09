@@ -1,5 +1,5 @@
 const { execFileSync } = require('node:child_process');
-const { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync } = require('node:fs');
+const { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
 const { PrismaClient } = require('@prisma/client');
@@ -8,8 +8,15 @@ const { parse } = require('dotenv');
 const root = path.resolve(__dirname, '..');
 const schema = path.join(root, 'prisma', 'schema.prisma');
 const migrationName = '20261208090000_secure_endpoint_enrollment';
+const migrationFolders = new Set();
+process.once('exit', () => {
+  for (const folder of migrationFolders) {
+    try { rmSync(folder, { recursive: true, force: true }); }
+    catch { process.exitCode = 1; console.error('Fixture migration directory cleanup failed'); }
+  }
+});
 
-const fixtureUrl = (value, ordinaryUrls) => {
+const fixtureUrl = (value, ordinaryUrls, databasePattern = /^\/guardian_enrollment_test_[a-z0-9_]+$/) => {
   let url;
   try {
     url = new URL(value);
@@ -21,7 +28,7 @@ const fixtureUrl = (value, ordinaryUrls) => {
     || !['127.0.0.1', '[::1]'].includes(url.hostname)
     || Number(url.port) < 1024 || url.port === '5432'
     || url.username !== 'guardian_fixture'
-    || !/^\/guardian_enrollment_test_[a-z0-9_]+$/.test(url.pathname)
+    || !databasePattern.test(url.pathname)
     || url.search || url.hash
   ) {
     throw new Error('Unsafe enrollment fixture URL. See the enrollment test setup documentation.');
@@ -33,20 +40,25 @@ const fixtureUrl = (value, ordinaryUrls) => {
     } catch {
       throw new Error('The configured application database URL could not be safety-checked');
     }
-    if (configured.pathname === url.pathname && configured.port === url.port) {
+    const database = (candidate) => decodeURIComponent(candidate.pathname).toLowerCase();
+    if (database(configured) === database(url) && (configured.port || '5432') === url.port) {
       throw new Error('Enrollment fixture matches a configured application database');
     }
   }
   return url;
 };
 
+const ordinaryDatabaseUrls = () => [
+  process.env.DATABASE_URL,
+  ...[path.join(root, '.env'), path.join(root, 'prisma', '.env'), path.join(root, '..', '.env')]
+    .filter(existsSync).map((file) => parse(readFileSync(file)).DATABASE_URL),
+];
+
 const openFixtures = async (variables = [
   'GUARDIAN_ENROLLMENT_TEST_DATABASE_URL',
   'GUARDIAN_ENROLLMENT_UPGRADE_DATABASE_URL',
 ]) => {
-  const envPath = path.join(root, '.env');
-  const local = existsSync(envPath) ? parse(readFileSync(envPath)) : {};
-  const ordinary = [process.env.DATABASE_URL, local.DATABASE_URL];
+  const ordinary = ordinaryDatabaseUrls();
   const urls = variables.map((variable) => fixtureUrl(process.env[variable], ordinary));
   if (new Set(urls.map((url) => url.pathname)).size !== urls.length) {
     throw new Error('Use distinct fixture databases');
@@ -67,6 +79,8 @@ const openFixtures = async (variables = [
         || database.owner !== database.role || database.populated) {
         throw new Error('Enrollment tests require an empty disposable database owned by the fixture role');
       }
+    } catch {
+      throw new Error('Fixture database identity, ownership, emptiness or connectivity check failed');
     } finally {
       await client.$disconnect();
     }
@@ -82,6 +96,7 @@ const prismaMigrate = (action, url, schemaPath = schema) => {
       cwd: root,
       env: { ...process.env, DATABASE_URL: url },
       encoding: 'utf8',
+      timeout: 120000,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
   } catch (error) {
@@ -92,6 +107,7 @@ const prismaMigrate = (action, url, schemaPath = schema) => {
 
 const previousMigrationSchema = (beforeMigration = migrationName) => {
   const folder = mkdtempSync(path.join(tmpdir(), 'guardian-enrollment-migrations-'));
+  migrationFolders.add(folder);
   const migrations = path.join(folder, 'migrations');
   const source = path.join(root, 'prisma', 'migrations');
   mkdirSync(migrations);
@@ -104,4 +120,4 @@ const previousMigrationSchema = (beforeMigration = migrationName) => {
   return path.join(folder, 'schema.prisma');
 };
 
-module.exports = { fixtureUrl, openFixtures, previousMigrationSchema, prismaMigrate };
+module.exports = { fixtureUrl, openFixtures, ordinaryDatabaseUrls, previousMigrationSchema, prismaMigrate };
