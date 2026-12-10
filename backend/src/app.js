@@ -21,7 +21,7 @@ const app = express();
 app.disable('x-powered-by');
 app.use(helmet());
 app.use(cors({ origin: env.CORS_ORIGIN }));
-app.use(['/api/enrollment-tokens', '/api/agent/register'], secureEnrollmentRequest);
+app.use(['/api/enrollment-tokens', '/api/agent'], secureEnrollmentRequest);
 app.use(['/api/auth', '/api/dashboard', '/api/endpoints', '/api/events', '/api/users', '/api/websocket'], (req, res, next) => {
   req.dashboardRequest = true;
   res.set('Cache-Control', 'no-store');

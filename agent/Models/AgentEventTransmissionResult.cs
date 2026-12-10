@@ -3,7 +3,9 @@ namespace Guardian.Agent.Models;
 public enum AgentEventTransmissionFailure
 {
     AuthenticationRejected,
+    AuthorizationDenied,
     BackendUnavailable,
+    RateLimited,
     InvalidPayload,
     RequestTimedOut,
     UnexpectedResponse,

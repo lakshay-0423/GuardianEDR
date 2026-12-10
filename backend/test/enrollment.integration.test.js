@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const { once } = require('node:events');
-const { closeHttp, loopbackServer } = require('./httpFixture');
+const { closeHttp, issueAgentFixture, loopbackServer } = require('./httpFixture');
 const { after, before, test } = require('node:test');
 const { PrismaClient } = require('@prisma/client');
 const jwt = require('jsonwebtoken');
@@ -63,7 +63,7 @@ const revoke = (user, id) => request(`${tokenRoute}/${id}/revoke`, { method: 'PO
 const enroll = async (secret, data) => {
   const response = await request(agentRoute, { method: 'POST', secret, json: data });
   assert.equal(response.cache, 'no-store');
-  if (response.status === 201) knownSecrets.push(response.body.data.agentToken);
+  if (response.status === 201) knownSecrets.push(response.body.data.agentToken, response.body.data.renewableCredential);
   else assert.equal(response.body.data, undefined);
   return response;
 };
@@ -216,10 +216,11 @@ test('valid enrollment returns compatible credentials and consumes an owner-boun
   assert.equal((await sendHeartbeat(agentToken)).status, 200);
   assert.equal((await sendHeartbeat(token.token)).status, 401);
   assert.equal((await sendHeartbeat(userA.bearer)).status, 401);
-  const identity = { type: 'agent', agentId, deviceUuid: endpoint.deviceUuid };
+  const identity = { type: 'agent', agentId, deviceUuid: endpoint.deviceUuid, sid: claims.sid };
   const options = { subject: endpoint.id, audience: 'guardian-edr-agent', issuer: 'guardian-edr' };
   const key = process.env.AGENT_JWT_SECRET;
   for (const invalid of [
+    jwt.sign({ ...identity, sid: undefined }, key, { ...options, expiresIn: 60 }),
     jwt.sign(identity, key, options),
     jwt.sign(identity, key, { ...options, expiresIn: -1 }),
     jwt.sign(identity, key, { ...options, audience: 'other', expiresIn: 60 }),
@@ -370,7 +371,7 @@ test('credential signing failure rolls back the endpoint and does not consume th
 test('existing owned identities and telemetry survive same-owner and cross-owner conflicts', async () => {
   const data = inventory();
   const endpoint = await prisma.endpoint.create({ data: asEndpoint(data, userA.id) });
-  const signed = agentTokens.signAgentToken({ ...endpoint, endpointId: endpoint.id });
+  const signed = (await issueAgentFixture(prisma, endpoint)).agentToken;
   const telemetry = await request('/api/agent/events', { method: 'POST', bearer: signed, json: event() });
   assert.equal(telemetry.status, 201);
   const saved = await prisma.event.findUniqueOrThrow({ where: { id: telemetry.body.data.event.id } });
@@ -440,4 +441,110 @@ test('captured application logs omit issued enrollment and agent secrets', () =>
   for (const secret of knownSecrets) {
     assert.ok(!output.includes(secret), 'application logs leaked a fixture credential');
   }
+});
+
+const exchange = (operation, json) => request(`/api/agent/credentials/${operation}`, { method: 'POST', json });
+const renew = ({ endpointId, agentId, renewableCredential }) => exchange('refresh', { endpointId, agentId, renewableCredential });
+const manage = (user, endpointId, operation) => request(`/api/endpoints/${endpointId}/credentials/${operation}`, {
+  method: 'POST', bearer: user.bearer,
+});
+const sendHeartbeat = (bearer) => request('/api/agent/heartbeat', { method: 'POST', bearer, json: heartbeat() });
+
+test('renewals are digested, rotate atomically, and concurrent replay revokes the family', async () => {
+  const enrollment = await issue(userA);
+  const { body: { data: initial } } = await enroll(enrollment.token, inventory());
+  const key = digestEnrollmentToken(`renewal:${initial.renewableCredential}`);
+  const stored = await prisma.agentRenewal.findUniqueOrThrow({ where: { digest: key } });
+  assert.equal(stored.sessionId, initial.credentialSessionId);
+  assert.ok(!JSON.stringify(stored).includes(initial.renewableCredential));
+  assert.ok(Date.parse(initial.accessExpiresAt) - Date.now() <= 900000);
+  assert.equal((await sendHeartbeat(initial.renewableCredential)).status, 401);
+  assert.equal((await renew({ ...initial, renewableCredential: enrollment.token })).status, 401);
+  assert.equal((await renew({ ...initial, endpointId: randomUUID() })).status, 401);
+  assert.equal((await renew({ ...initial, agentId: randomUUID() })).status, 401);
+  const expired = await prisma.endpoint.create({ data: asEndpoint(inventory(), userA.id) });
+  const expiredCredentials = await issueAgentFixture(prisma, expired);
+  await prisma.agentSession.update({
+    where: { id: expiredCredentials.credentialSessionId }, data: { expiresAt: new Date(0) },
+  });
+  assert.equal((await renew(expiredCredentials)).status, 401);
+
+  const pair = await Promise.all([renew(initial), renew(initial)]);
+  assert.deepEqual(pair.map(({ status }) => status).sort(), [200, 401]);
+  const accepted = pair.find(({ status }) => status === 200);
+  assert.equal(accepted.cache, 'no-store');
+  assert.notEqual(accepted.body.data.renewableCredential, initial.renewableCredential);
+  assert.notEqual(accepted.body.data.agentToken, initial.agentToken);
+  assert.equal(accepted.body.data.credentialSessionId, initial.credentialSessionId);
+  assert.equal((await sendHeartbeat(accepted.body.data.agentToken)).status, 401);
+  assert.equal((await renew(accepted.body.data)).status, 401);
+  for (const value of [...Object.values(accepted.body.data), initial.renewableCredential]) {
+    if (typeof value === 'string' && value.length > 42) assert.ok(!logs.join('\n').includes(value));
+  }
+});
+
+test('signing rollback preserves renewal and revocation wins against refresh', async (context) => {
+  const endpoint = await prisma.endpoint.create({ data: asEndpoint(inventory(), userA.id) });
+  const initial = await issueAgentFixture(prisma, endpoint);
+  const mock = context.mock.method(agentTokens, 'signAgentToken', () => { throw new Error('Synthetic signing failure'); });
+  assert.equal((await renew(initial)).status, 500);
+  mock.mock.restore();
+  const successful = await renew(initial);
+  assert.equal(successful.status, 200);
+  assert.equal((await sendHeartbeat(successful.body.data.agentToken)).status, 200);
+  const missing = await manage(userB, randomUUID(), 'revoke');
+  assert.deepEqual(await manage(userB, endpoint.id, 'revoke'), missing);
+  const [rotated, revoked] = await Promise.all([renew(successful.body.data), manage(userA, endpoint.id, 'revoke')]);
+  assert.equal(revoked.status, 200);
+  assert.ok([200, 401].includes(rotated.status));
+  assert.equal((await sendHeartbeat(initial.agentToken)).status, 401);
+  assert.equal((await renew(successful.body.data)).status, 401);
+  if (rotated.status === 200) assert.equal((await renew(rotated.body.data)).status, 401);
+});
+
+test('owner-authorized recovery preserves identity and history and consumes the secret once', async () => {
+  const endpoint = await prisma.endpoint.create({ data: asEndpoint(inventory(), userA.id) });
+  const initial = await issueAgentFixture(prisma, endpoint);
+  const historical = await prisma.event.create({ data: { endpointId: endpoint.id, eventType: 'PROCESS_STARTED', payload: {} } });
+  const alert = await prisma.alert.create({
+    data: { endpointId: endpoint.id, sourceEventId: historical.id, type: 'fixture', title: 'history', severity: 'LOW' },
+  });
+  const foreign = await manage(userB, endpoint.id, 'recovery');
+  assert.deepEqual(foreign, await manage(userB, randomUUID(), 'recovery'));
+  assert.equal(foreign.status, 404);
+  const legacy = await prisma.endpoint.create({ data: asEndpoint(inventory()) });
+  assert.equal((await manage(userA, legacy.id, 'recovery')).status, 404);
+  const authorize = async () => {
+    const response = await manage(userA, endpoint.id, 'recovery');
+    assert.equal(response.status, 200);
+    assert.equal(response.cache, 'no-store');
+    knownSecrets.push(response.body.data.recoveryCredential);
+    return response.body.data.recoveryCredential;
+  };
+  const recover = (recoveryCredential, deviceUuid = endpoint.deviceUuid) =>
+    exchange('recover', { recoveryCredential, endpointId: endpoint.id, deviceUuid });
+  const cancelled = await authorize();
+  assert.equal((await manage(userA, endpoint.id, 'recovery/revoke')).status, 200);
+  assert.equal((await recover(cancelled)).status, 401);
+  const expired = await authorize();
+  await prisma.agentRecovery.updateMany({ where: { endpointId: endpoint.id, revokedAt: null }, data: { expiresAt: new Date(0) } });
+  assert.equal((await recover(expired)).status, 401);
+  const secret = await authorize();
+  assert.equal((await recover(secret, randomUUID())).status, 401);
+  const generic = await issue(userA);
+  assert.equal((await recover(generic.token)).status, 401);
+  assert.equal((await sendHeartbeat(initial.agentToken)).status, 200);
+  const results = await Promise.all([recover(secret), recover(secret)]);
+  assert.deepEqual(results.map(({ status }) => status).sort(), [200, 401]);
+  const replacement = results.find(({ status }) => status === 200).body.data;
+  assert.equal(replacement.endpointId, endpoint.id);
+  assert.equal(replacement.agentId, endpoint.agentId);
+  assert.notEqual(replacement.credentialSessionId, initial.credentialSessionId);
+  assert.equal((await sendHeartbeat(initial.agentToken)).status, 401);
+  assert.equal((await renew(initial)).status, 401);
+  assert.equal((await sendHeartbeat(replacement.agentToken)).status, 200);
+  assert.deepEqual(await prisma.event.findUnique({ where: { id: historical.id } }), historical);
+  assert.deepEqual(await prisma.alert.findUnique({ where: { id: alert.id } }), alert);
+  assert.equal((await prisma.endpoint.findUnique({ where: { id: endpoint.id } })).ownerId, userA.id);
+  assert.ok(!logs.join('\n').includes(secret));
 });

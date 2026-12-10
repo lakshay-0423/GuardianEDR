@@ -1,6 +1,5 @@
 const { z } = require('zod');
 const { isIP } = require('node:net');
-const secondsPerUnit = { s: 1, m: 60, h: 3600, d: 86400 };
 const integer = (minimum, maximum, fallback) => z.coerce.number().int().min(minimum).max(maximum).default(fallback);
 const validOrigin = (value) => {
   try {
@@ -21,13 +20,9 @@ const environmentSchema = z.object({
   JWT_REFRESH_EXPIRES_IN: z.string().regex(/^\d+[smhd]$/).default('7d'),
   BCRYPT_SALT_ROUNDS: z.coerce.number().int().min(10).max(14).default(12),
   AGENT_JWT_SECRET: z.string().min(32).optional(),
-  AGENT_JWT_EXPIRES_IN: z.string().regex(/^\d+[smhd]$/)
-    .refine((value) => {
-      const seconds = Number(value.slice(0, -1)) * secondsPerUnit[value.slice(-1)];
-      return seconds >= 1 && seconds <= 365 * secondsPerUnit.d;
-    }, 'Agent credential lifetime must be between one second and 365 days')
-    .default('30d'),
   AGENT_HEARTBEAT_INTERVAL_SECONDS: z.coerce.number().int().min(30).max(86400).default(300),
+  AGENT_ACCESS_SECONDS: integer(30, 1800, 900),
+  AGENT_RENEWAL_DAYS: integer(1, 90, 30),
   ENDPOINT_OFFLINE_THRESHOLD_SECONDS: z.coerce.number().int().min(1).max(604800).default(900),
   ENDPOINT_STATUS_CHECK_INTERVAL_SECONDS: z.coerce.number().int().min(1).max(3600).default(60),
   ENROLLMENT_ALLOW_LOOPBACK_HTTP: z.enum(['true', 'false']).default('false').transform((value) => value === 'true'),

@@ -61,11 +61,48 @@ model Endpoint {
   owner        User?          @relation(fields: [ownerId], references: [id], onDelete: Restrict)
   alerts       Alert[]
   events       Event[]
+  agentSessions AgentSession[]
+  agentRecoveries AgentRecovery[]
   enrollmentTokens EnrollmentToken[]
 
   @@unique([ownerId, hostname])
   @@index([status, lastSeenAt])
   @@index([ownerId])
+}
+
+model AgentSession {
+  id String @id @default(uuid()) @db.Uuid
+  endpointId String @db.Uuid
+  ownerId String @db.Uuid
+  endpoint Endpoint @relation(fields: [endpointId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  expiresAt DateTime @db.Timestamptz(3)
+  revokedAt DateTime? @db.Timestamptz(3)
+  renewals AgentRenewal[]
+
+  @@index([endpointId, revokedAt])
+}
+
+model AgentRenewal {
+  digest String @id @db.VarChar(64)
+  sessionId String @db.Uuid
+  session AgentSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  consumedAt DateTime? @db.Timestamptz(3)
+
+  @@index([sessionId])
+}
+
+model AgentRecovery {
+  digest String @id @db.VarChar(64)
+  endpointId String @db.Uuid
+  ownerId String @db.Uuid
+  endpoint Endpoint @relation(fields: [endpointId], references: [id], onDelete: Cascade)
+  expiresAt DateTime @db.Timestamptz(3)
+  consumedAt DateTime? @db.Timestamptz(3)
+  revokedAt DateTime? @db.Timestamptz(3)
+
+  @@index([endpointId])
+  @@index([expiresAt])
 }
 
 model Alert {

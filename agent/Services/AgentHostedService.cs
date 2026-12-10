@@ -1,4 +1,5 @@
 using Guardian.Agent.Configuration;
+using Guardian.Agent.Communication;
 using Guardian.Agent.Models;
 using Microsoft.Extensions.Options;
 
@@ -10,7 +11,9 @@ public sealed class AgentHostedService(
     IAgentCredentialStore credentialStore,
     IAgentRegistrationService registrationService,
     IOptions<AgentOptions> agentOptions,
-    IOptions<AgentRegistrationOptions> registrationOptions) : IHostedService
+    IOptions<AgentRegistrationOptions> registrationOptions,
+    AgentCredentialManager credentialManager,
+    IAgentCredentialClient credentialClient) : IHostedService
 {
     private readonly ILogger<AgentHostedService> _logger = logger;
     private readonly ISystemInformationCollector _systemInformationCollector = systemInformationCollector;
@@ -20,10 +23,28 @@ public sealed class AgentHostedService(
 
     public async Task StartAsync(CancellationToken cancellationToken)
     {
+        var options = registrationOptions.Value;
+        if (options.RecoveryToken is not null || options.RecoveryEndpoint is not null)
+        {
+            if (!AgentRegistrationOptions.IsValidEnrollmentToken(options.RecoveryToken) ||
+                !Guid.TryParse(options.RecoveryEndpoint, out var endpointId) || endpointId == Guid.Empty ||
+                !Guid.TryParse(_systemInformationCollector.Collect().DeviceIdentifier, out var deviceUuid))
+            {
+                throw new InvalidOperationException("Valid recovery configuration and device identity are required.");
+            }
+
+            var recovered = await credentialClient.RecoverAsync(endpointId, deviceUuid, options.RecoveryToken!, cancellationToken);
+            if (!recovered.Succeeded || recovered.Credentials is null || recovered.Credentials.EndpointId != endpointId)
+                throw new InvalidOperationException("Endpoint recovery did not complete. Contact the endpoint owner.");
+            await AgentCredentialManager.PersistAsync(_credentialStore, recovered.Credentials, cancellationToken);
+            return;
+        }
         var storedCredentials = await _credentialStore.LoadAsync(cancellationToken);
 
         if (storedCredentials.Status == AgentCredentialLoadStatus.Available)
         {
+            while (await credentialManager.GetAsync(cancellationToken) is null)
+                await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken);
             _logger.LogInformation(
                 "Recovered protected agent credentials. AgentId: {AgentId}; HeartbeatIntervalSeconds: {HeartbeatIntervalSeconds}",
                 storedCredentials.Credentials!.AgentId,
@@ -37,7 +58,7 @@ public sealed class AgentHostedService(
                 "Stored agent credentials cannot be used. Contact the endpoint administrator for recovery.");
         }
 
-        var enrollmentToken = registrationOptions.Value.EnrollmentToken;
+        var enrollmentToken = options.EnrollmentToken;
         if (!AgentRegistrationOptions.IsValidEnrollmentToken(enrollmentToken))
         {
             throw new InvalidOperationException(

@@ -25,4 +25,7 @@ const configureFixture = (url, settings = {}) => {
   });
 };
 
-module.exports = { closeHttp, configureFixture, loopbackServer };
+const issueAgentFixture = (database, endpoint) => database.$transaction((tx) =>
+  require('../src/services/agentCredentials.service').createSession(tx, endpoint));
+
+module.exports = { closeHttp, configureFixture, issueAgentFixture, loopbackServer };

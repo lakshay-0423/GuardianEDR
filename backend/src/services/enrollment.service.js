@@ -1,9 +1,8 @@
 const { randomUUID } = require('node:crypto');
 const { Prisma } = require('@prisma/client');
 const prisma = require('../config/prisma');
-const env = require('../config/env');
 const logger = require('../config/logger');
-const agentTokens = require('../utils/agentTokens');
+const { createSession } = require('./agentCredentials.service');
 const { digestEnrollmentToken, generateEnrollmentToken } = require('../utils/enrollmentTokens');
 const HttpError = require('../utils/httpError');
 const { requireDashboardUserId } = require('../utils/dashboardIdentity');
@@ -140,13 +139,9 @@ const registerEndpoint = async (token, { agentVersion, architecture, deviceUuid,
           lastSeenAt: new Date(),
           username,
         },
-        select: { id: true, agentId: true, deviceUuid: true },
+        select: { id: true, agentId: true, deviceUuid: true, ownerId: true },
       });
-      const agentToken = agentTokens.signAgentToken({
-        agentId: endpoint.agentId,
-        deviceUuid: endpoint.deviceUuid,
-        endpointId: endpoint.id,
-      });
+      const credentials = await createSession(transaction, endpoint);
 
       // Recheck the database clock after any lock waits and before committing.
       const consumed = await transaction.$executeRaw`
@@ -159,12 +154,7 @@ const registerEndpoint = async (token, { agentVersion, architecture, deviceUuid,
       `;
       if (consumed !== 1) throw rejectEnrollment();
 
-      return {
-        endpointId: endpoint.id,
-        agentId: endpoint.agentId,
-        agentToken,
-        heartbeatInterval: env.AGENT_HEARTBEAT_INTERVAL_SECONDS,
-      };
+      return credentials;
     });
   } catch (error) {
     if (error.code === 'P2002') {

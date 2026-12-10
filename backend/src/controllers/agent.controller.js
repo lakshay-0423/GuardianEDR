@@ -5,7 +5,8 @@ const asyncHandler = require('../utils/asyncHandler');
 const { publish } = require('../websocket/publications');
 
 const register = asyncHandler(async (req, res) => {
-  const { endpointId, ...registration } = await enrollmentService.registerEndpoint(req.enrollmentToken, req.body);
+  const registration = await enrollmentService.registerEndpoint(req.enrollmentToken, req.body);
+  const { endpointId } = registration;
   logger.info('Endpoint enrolled', { endpointId });
   publish('endpoint.registered', endpointId);
 

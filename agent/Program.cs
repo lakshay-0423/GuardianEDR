@@ -57,6 +57,8 @@ builder.Services
 
 builder.Services.AddSingleton<ISystemInformationCollector, SystemInformationCollector>();
 builder.Services.AddSingleton<IAgentCredentialStore, WindowsAgentCredentialStore>();
+builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddSingleton<AgentCredentialManager>();
 builder.Services.AddSingleton<IAgentRegistrationService, AgentRegistrationService>();
 builder.Services.AddSingleton<IHeartbeatMetricsCollector, SystemHeartbeatMetricsCollector>();
 builder.Services.AddSingleton<IProcessMonitor, WmiProcessMonitor>();
@@ -71,13 +73,18 @@ builder.Services.AddSingleton<IProcessTelemetrySink>(serviceProvider =>
     var eventBuffer = serviceProvider.GetRequiredService<IProcessEventBuffer>();
     return new CompositeProcessTelemetrySink(telemetryLogger, eventBuffer);
 });
-builder.Services.AddHttpClient<IAgentRegistrationClient, AgentRegistrationClient>((serviceProvider, client) =>
+static void ConfigureCredentialClient(IServiceProvider serviceProvider, HttpClient client)
 {
     var options = serviceProvider.GetRequiredService<IOptions<AgentRegistrationOptions>>().Value;
     client.BaseAddress = new Uri($"{options.BackendBaseUrl.TrimEnd('/')}/");
     client.Timeout = TimeSpan.FromSeconds(options.TimeoutSeconds);
     client.MaxResponseContentBufferSize = 64 * 1024;
-}).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
+}
+builder.Services.AddHttpClient<IAgentRegistrationClient, AgentRegistrationClient>(ConfigureCredentialClient)
+    .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
+    .RedactLoggedHeaders(_ => true);
+builder.Services.AddHttpClient<IAgentCredentialClient, AgentRegistrationClient>(ConfigureCredentialClient)
+    .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
   .RedactLoggedHeaders(_ => true);
 builder.Services.AddHttpClient<IAgentHeartbeatClient, AgentHeartbeatClient>((serviceProvider, client) =>
 {
@@ -95,6 +102,7 @@ builder.Services.AddHttpClient<IAgentEventClient, AgentEventClient>((serviceProv
   .RedactLoggedHeaders(_ => true);
 builder.Services.Configure<HostOptions>(options => options.ServicesStartConcurrently = false);
 builder.Services.AddHostedService<AgentHostedService>();
+builder.Services.AddHostedService<AgentRenewalHostedService>();
 builder.Services.AddHostedService<HeartbeatHostedService>();
 builder.Services.AddHostedService<ProcessMonitoringHostedService>();
 builder.Services.AddHostedService<ProcessEventTransmissionHostedService>();

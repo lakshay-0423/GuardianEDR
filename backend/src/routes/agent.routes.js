@@ -4,6 +4,9 @@ const agentController = require('../controllers/agent.controller');
 const authenticateAgent = require('../middleware/authenticateAgent');
 const { requireEnrollmentToken } = require('../middleware/enrollmentSecurity');
 const validateBody = require('../middleware/validate');
+const { z } = require('zod');
+const { enrollmentTokenSchema } = require('../validations/enrollment.validation');
+const credentials = require('../controllers/agentCredentials.controller');
 const {
   agentHeartbeatSchema,
   agentProcessEventSchema,
@@ -15,5 +18,11 @@ const router = express.Router();
 router.post('/register', requireEnrollmentToken, validateBody(agentRegisterSchema), agentController.register);
 router.post('/heartbeat', authenticateAgent, validateBody(agentHeartbeatSchema), agentController.heartbeat);
 router.post('/events', authenticateAgent, validateBody(agentProcessEventSchema), agentController.ingestEvent);
+router.post('/credentials/refresh', validateBody(z.object({
+  endpointId: z.uuid(), agentId: z.uuid(), renewableCredential: enrollmentTokenSchema,
+}).strict()), credentials.refresh);
+router.post('/credentials/recover', validateBody(z.object({
+  endpointId: z.uuid(), deviceUuid: z.uuid(), recoveryCredential: enrollmentTokenSchema,
+}).strict()), credentials.recover);
 
 module.exports = router;

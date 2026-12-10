@@ -47,3 +47,4 @@ API behavior, and authorization regression tests.
 See [WebSocket security](docs/websocket-security.md) for real-time dashboard setup and
 the dashboard session migration.
 See [Automated testing](docs/testing.md) for complete verification and fixture setup.
+See [Agent credentials](docs/agent-credentials.md) for upgrade and recovery procedures.

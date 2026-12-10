@@ -8,13 +8,12 @@ namespace Guardian.Agent.Services;
 public sealed class ProcessEventTransmissionHostedService(
     ILogger<ProcessEventTransmissionHostedService> logger,
     IProcessEventBuffer eventBuffer,
-    IAgentCredentialStore credentialStore,
+    AgentCredentialManager credentialManager,
     IAgentEventClient eventClient,
     IOptions<ProcessEventTransmissionOptions> options) : BackgroundService
 {
     private readonly ILogger<ProcessEventTransmissionHostedService> _logger = logger;
     private readonly IProcessEventBuffer _eventBuffer = eventBuffer;
-    private readonly IAgentCredentialStore _credentialStore = credentialStore;
     private readonly IAgentEventClient _eventClient = eventClient;
     private readonly ProcessEventTransmissionOptions _options = options.Value;
 
@@ -36,24 +35,24 @@ public sealed class ProcessEventTransmissionHostedService(
     {
         while (!cancellationToken.IsCancellationRequested)
         {
-            var credentialLoadResult = await _credentialStore.LoadAsync(cancellationToken);
+            var credentials = await credentialManager.GetAsync(cancellationToken);
 
-            if (credentialLoadResult.Status != AgentCredentialLoadStatus.Available)
+            if (credentials is null)
             {
                 _logger.LogWarning(
-                    "Process event delivery is waiting for valid agent credentials. CredentialStatus: {CredentialStatus}",
-                    credentialLoadResult.Status);
+                    "Process event delivery is waiting for agent credentials.");
                 await DelayBeforeRetry(cancellationToken);
                 continue;
             }
 
             var result = await _eventClient.SendAsync(
-                credentialLoadResult.Credentials!,
+                credentials,
                 processEvent,
                 cancellationToken);
 
             if (result.Succeeded)
             {
+                await credentialManager.AcceptAsync(credentials.AgentToken, cancellationToken);
                 _logger.LogDebug(
                     "Process event transmitted. EventType: {EventType}; ProcessId: {ProcessId}",
                     processEvent.EventType,
@@ -69,6 +68,11 @@ public sealed class ProcessEventTransmissionHostedService(
                     processEvent.ProcessId);
                 return;
             }
+
+            if (result.Failure == AgentEventTransmissionFailure.AuthenticationRejected)
+                await credentialManager.RejectAsync(credentials.AgentToken, cancellationToken);
+            if (result.Failure == AgentEventTransmissionFailure.AuthorizationDenied)
+                throw new InvalidOperationException("Telemetry authorization denied. Contact the endpoint owner.");
 
             _logger.LogWarning(
                 "Process event was not delivered and will be retried. EventType: {EventType}; ProcessId: {ProcessId}; Reason: {Reason}",

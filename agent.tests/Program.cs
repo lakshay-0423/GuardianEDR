@@ -27,6 +27,13 @@ var checks = new (string Name, Func<Task> Run)[]
     ("stored credentials bypass enrollment and inventory collection", CheckStoredCredentials),
     ("persistence failure keeps dependent workers stopped", CheckPersistenceFailure),
     ("corrupt DPAPI data cannot become an authenticated session", CheckCorruptedCredentials),
+    ("expired and near-expiry access credentials renew once under concurrent demand", CheckRenewal),
+    ("temporary renewal outage retains valid access, backs off and supports cancellation", CheckRenewalOutage),
+    ("permanent rejection and invalid renewal responses fail closed", CheckRenewalRejection),
+    ("a rotated credential is withheld when persistence fails", CheckRenewalPersistenceFailure),
+    ("explicit recovery config exchanges authorization and persists credentials before workers start", CheckRecovery),
+    ("unsupported credential storage schema requires recovery", CheckLegacyStorage),
+    ("renewal HTTP uses a JSON body and classifies transient and invalid responses", CheckRenewalHttp),
 };
 if (args is ["--list"])
 {
@@ -66,6 +73,150 @@ return failures == 0 ? 0 : 1;
 
 static string GenerateToken() => Convert.ToBase64String(RandomNumberGenerator.GetBytes(32))
     .TrimEnd('=').Replace('+', '-').Replace('/', '_');
+
+static async Task CheckRenewal()
+{
+    foreach (var seconds in new[] { -1, 10 })
+    {
+        using var directory = new TestDirectory();
+        var store = new WindowsAgentCredentialStore(directory.Path);
+        var clock = new FixtureClock();
+        var original = FixtureCredentials.Create() with { AccessExpiresAt = clock.GetUtcNow().AddSeconds(seconds) };
+        var rotated = original with
+        {
+            AgentToken = "rotated.fixture.token", AccessExpiresAt = clock.GetUtcNow().AddMinutes(10), RenewableCredential = GenerateToken(),
+        };
+        await store.StoreAsync(original, default);
+        var client = new FixtureCredentialClient { Result = AgentRegistrationResponse.Success(rotated) };
+        using var manager = new AgentCredentialManager(store, client, clock);
+        var results = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => manager.GetAsync(default)));
+        Require(client.Refreshes == 1 && results.All(value => value == rotated), "Concurrent renewal was not single flight.");
+        Require((await store.LoadAsync(default)).Credentials == rotated, "Rotation was not persisted with DPAPI.");
+    }
+}
+
+static async Task CheckRenewalOutage()
+{
+    using var directory = new TestDirectory();
+    var store = new WindowsAgentCredentialStore(directory.Path);
+    var clock = new FixtureClock();
+    var original = FixtureCredentials.Create() with { AccessExpiresAt = clock.GetUtcNow().AddSeconds(10) };
+    await store.StoreAsync(original, default);
+    var client = new FixtureCredentialClient { Result = AgentRegistrationResponse.Failure("fixture outage", true, TimeSpan.FromSeconds(20)) };
+    using var manager = new AgentCredentialManager(store, client, clock);
+    Require(await manager.GetAsync(default) == original && client.Refreshes == 1, "Outage should preserve valid access.");
+    clock.Advance(TimeSpan.FromSeconds(12));
+    Require(await manager.GetAsync(default) is null && client.Refreshes == 1, "Expired access or backoff was ignored.");
+    clock.Advance(TimeSpan.FromSeconds(9));
+    client.Result = AgentRegistrationResponse.Failure("fixture outage", true);
+    Require(await manager.GetAsync(default) is null && client.Refreshes == 2, "Renewal did not resume after backoff.");
+    clock.Advance(TimeSpan.FromMilliseconds(600));
+    Require(await manager.GetAsync(default) is null && client.Refreshes == 2, "Consecutive failures did not increase the backoff.");
+    using var stop = new CancellationTokenSource();
+    stop.Cancel();
+    try { await manager.GetAsync(stop.Token); }
+    catch (OperationCanceledException) { return; }
+    throw new InvalidOperationException("Renewal ignored cancellation.");
+}
+
+static async Task CheckRenewalRejection()
+{
+    using var directory = new TestDirectory();
+    var store = new WindowsAgentCredentialStore(directory.Path);
+    var clock = new FixtureClock();
+    var initial = FixtureCredentials.Create() with { AccessExpiresAt = clock.GetUtcNow().AddSeconds(-1) };
+    await store.StoreAsync(initial, default);
+    foreach (var response in new[] {
+        AgentRegistrationResponse.Failure("fixture revoked"),
+        AgentRegistrationResponse.Success(FixtureCredentials.Create()),
+    })
+    {
+        var client = new FixtureCredentialClient { Result = response };
+        using var manager = new AgentCredentialManager(store, client, clock);
+        await RequireRecovery(manager);
+        await RequireRecovery(manager);
+        Require(client.Refreshes == 1, "A permanent failure was retried.");
+        Require((await store.LoadAsync(default)).Credentials == initial, "Rejected data overwrote the stored credential.");
+    }
+}
+
+static async Task CheckRenewalPersistenceFailure()
+{
+    var clock = new FixtureClock();
+    var expired = FixtureCredentials.Create() with { AccessExpiresAt = clock.GetUtcNow().AddSeconds(-1) };
+    var store = new FailingRotationStore(expired);
+    var client = new FixtureCredentialClient
+    {
+        Result = AgentRegistrationResponse.Success(expired with { AccessExpiresAt = clock.GetUtcNow().AddMinutes(5) }),
+    };
+    using var manager = new AgentCredentialManager(store, client, clock);
+    await RequireRecovery(manager);
+    await RequireRecovery(manager);
+    Require(client.Refreshes == 1, "Persistence failure triggered replay of the consumed secret.");
+}
+
+static async Task RequireRecovery(AgentCredentialManager manager)
+{
+    try { await manager.GetAsync(default); }
+    catch (InvalidOperationException error) when (error.Message.Contains("recovery", StringComparison.OrdinalIgnoreCase)) { return; }
+    throw new InvalidOperationException("Expected fail-closed recovery state.");
+}
+
+static async Task CheckRecovery()
+{
+    using var directory = new TestDirectory();
+    var store = new WindowsAgentCredentialStore(directory.Path);
+    var replacement = FixtureCredentials.Create();
+    var client = new FixtureCredentialClient { Result = AgentRegistrationResponse.Success(replacement) };
+    using var manager = new AgentCredentialManager(store, client, TimeProvider.System);
+    var options = Options.Create(new AgentRegistrationOptions
+    {
+        RecoveryEndpoint = replacement.EndpointId.ToString(), RecoveryToken = GenerateToken(),
+    });
+    using var unusedHttp = new HttpClient();
+    var startup = new AgentHostedService(new FixtureLogger(), new FixtureCollector(), store,
+        new AgentRegistrationService(new AgentRegistrationClient(unusedHttp), store),
+        Options.Create(new AgentOptions()), options, manager, client);
+    await startup.StartAsync(default);
+    Require(client.Recoveries == 1 && (await store.LoadAsync(default)).Credentials == replacement,
+        "Explicit recovery did not persist the replacement credential.");
+}
+
+static async Task CheckLegacyStorage()
+{
+    using var directory = new TestDirectory();
+    var store = new WindowsAgentCredentialStore(directory.Path);
+    await store.StoreAsync(FixtureCredentials.Create() with { StorageVersion = 0 }, default);
+    var result = await store.LoadAsync(default);
+    Require(result.Status == AgentCredentialLoadStatus.Corrupted, "Unsupported storage version was accepted.");
+}
+
+static async Task CheckRenewalHttp()
+{
+    var original = FixtureCredentials.Create();
+    var calls = 0;
+    using var http = new HttpClient(new FixtureExchangeHandler(async (request, cancellationToken) =>
+    {
+        Require(request.RequestUri?.AbsolutePath == "/api/agent/credentials/refresh"
+            && request.RequestUri.Query.Length == 0 && request.Headers.Authorization is null,
+            "The renewable credential must travel in the request body.");
+        using var json = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(cancellationToken));
+        Require(json.RootElement.GetProperty("renewableCredential").GetString() == original.RenewableCredential,
+            "The renewal request body did not contain the expected fixture credential.");
+        if (++calls == 1)
+        {
+            var limited = new HttpResponseMessage(HttpStatusCode.TooManyRequests);
+            limited.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(TimeSpan.FromSeconds(12));
+            return limited;
+        }
+        return new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(new { success = true, data = new { } }) };
+    })) { BaseAddress = new Uri("https://fixture.example.test/") };
+    var client = new AgentRegistrationClient(http);
+    var limited = await client.RefreshAsync(original, default);
+    Require(limited.Transient && limited.RetryAfter == TimeSpan.FromSeconds(12), "Retry-After was not classified.");
+    var invalid = await client.RefreshAsync(original, default);
+    Require(!invalid.Succeeded && !invalid.Transient && invalid.Credentials is null, "Invalid credential response was accepted.");
+}
 
 static async Task CheckCorruptedCredentials()
 {
@@ -153,7 +304,7 @@ static async Task CheckStoredCredentials()
 {
     using var directory = new TestDirectory();
     var store = new WindowsAgentCredentialStore(directory.Path);
-    await store.StoreAsync(new AgentCredentials(Guid.NewGuid().ToString(), "synthetic.stored.credential", 300, DateTimeOffset.UtcNow), default);
+    await store.StoreAsync(FixtureCredentials.Create(), default);
     using var fixture = CreateFixture(store, GenerateToken());
     await fixture.Host.StartAsync();
     Require(fixture.Worker.Started && fixture.Collector.Collections == 0 && fixture.Http.Requests == 0,
@@ -191,10 +342,12 @@ static Fixture CreateFixture(WindowsAgentCredentialStore store, string? token, H
     var worker = new FixtureWorker();
     var log = new FixtureLogger();
     var client = new HttpClient(handler) { BaseAddress = new Uri("https://fixture.example.test/") };
+    var credentialClient = new AgentRegistrationClient(client);
     var startup = new AgentHostedService(
         log, collector, store,
-        new AgentRegistrationService(new AgentRegistrationClient(client), store),
-        Options.Create(new AgentOptions()), Options.Create(new AgentRegistrationOptions { EnrollmentToken = token }));
+        new AgentRegistrationService(credentialClient, store),
+        Options.Create(new AgentOptions()), Options.Create(new AgentRegistrationOptions { EnrollmentToken = token }),
+        new AgentCredentialManager(store, credentialClient, TimeProvider.System), credentialClient);
     var builder = Host.CreateApplicationBuilder();
     builder.Logging.ClearProviders();
     builder.Services.Configure<HostOptions>(options => options.ServicesStartConcurrently = false);
@@ -289,8 +442,62 @@ sealed class FixtureHandler(string? enrollmentToken, HttpStatusCode status) : Ht
             Content = JsonContent.Create(new
             {
                 success = status == HttpStatusCode.Created,
-                data = new { agentId = AgentId, agentToken = AgentToken, heartbeatInterval = 300 },
+                data = FixtureCredentials.Create(AgentId, AgentToken),
             }),
         };
     }
+}
+
+static class FixtureCredentials
+{
+    public static AgentCredentials Create(string? id = null, string? jwt = null) => new(
+        id ?? Guid.NewGuid().ToString(), jwt ?? "synthetic.stored.credential", 300, DateTimeOffset.UtcNow,
+        Guid.NewGuid(), Guid.NewGuid(), DateTimeOffset.UtcNow.AddMinutes(15),
+        Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)).TrimEnd('=').Replace('+', '-').Replace('/', '_'),
+        DateTimeOffset.UtcNow.AddDays(30), 1);
+}
+
+sealed class FixtureClock : TimeProvider
+{
+    private DateTimeOffset _now = DateTimeOffset.UtcNow;
+    public override DateTimeOffset GetUtcNow() => _now;
+    public void Advance(TimeSpan delta) => _now += delta;
+}
+
+sealed class FixtureCredentialClient : IAgentCredentialClient
+{
+    public required AgentRegistrationResponse Result { get; set; }
+    public int Refreshes { get; private set; }
+    public int Recoveries { get; private set; }
+
+    public Task<AgentRegistrationResponse> RefreshAsync(AgentCredentials credentials, CancellationToken cancellationToken)
+    {
+        Refreshes++;
+        return Task.FromResult(Result);
+    }
+
+    public Task<AgentRegistrationResponse> RecoverAsync(Guid endpointId, Guid deviceUuid, string recoveryCredential,
+        CancellationToken cancellationToken)
+    {
+        if (endpointId != Result.Credentials?.EndpointId || deviceUuid != FixtureCollector.DeviceId ||
+            !AgentRegistrationOptions.IsValidEnrollmentToken(recoveryCredential))
+            throw new InvalidOperationException("Incorrect recovery request.");
+        Recoveries++;
+        return Task.FromResult(Result);
+    }
+}
+
+sealed class FailingRotationStore(AgentCredentials credential) : IAgentCredentialStore
+{
+    public Task<AgentCredentialLoadResult> LoadAsync(CancellationToken cancellationToken) =>
+        Task.FromResult(AgentCredentialLoadResult.Available(credential));
+
+    public Task StoreAsync(AgentCredentials credentials, CancellationToken cancellationToken) =>
+        throw new IOException("Synthetic persistence failure.");
+}
+
+sealed class FixtureExchangeHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> exchange) : HttpMessageHandler
+{
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+        exchange(request, cancellationToken);
 }

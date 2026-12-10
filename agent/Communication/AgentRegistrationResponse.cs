@@ -5,14 +5,16 @@ public sealed record AgentRegistrationResponse(
     string? AgentId = null,
     string? AgentToken = null,
     int? HeartbeatIntervalSeconds = null,
-    string? FailureReason = null)
+    string? FailureReason = null,
+    Models.AgentCredentials? Credentials = null,
+    bool Transient = false,
+    TimeSpan? RetryAfter = null)
 {
-    public static AgentRegistrationResponse Success(
-        string agentId,
-        string agentToken,
-        int heartbeatIntervalSeconds) =>
-        new(true, agentId, agentToken, heartbeatIntervalSeconds);
+    public static AgentRegistrationResponse Success(Models.AgentCredentials credentials) =>
+        new(true, credentials.AgentId, credentials.AgentToken, credentials.HeartbeatIntervalSeconds, Credentials: credentials);
 
-    public static AgentRegistrationResponse Failure(string failureReason) =>
-        new(false, FailureReason: failureReason);
+    public static AgentRegistrationResponse Failure(string failureReason, bool transient = false, TimeSpan? retryAfter = null) =>
+        new(false, FailureReason: failureReason, Transient: transient, RetryAfter: retryAfter);
+
+    public override string ToString() => nameof(AgentRegistrationResponse);
 }

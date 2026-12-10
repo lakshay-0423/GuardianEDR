@@ -7,42 +7,26 @@ namespace Guardian.Agent.Services;
 
 public sealed class HeartbeatHostedService(
     ILogger<HeartbeatHostedService> logger,
-    IAgentCredentialStore credentialStore,
+    AgentCredentialManager credentialManager,
     IAgentHeartbeatClient heartbeatClient,
     IHeartbeatMetricsCollector metricsCollector,
     IOptions<HeartbeatOptions> heartbeatOptions) : BackgroundService
 {
     private readonly ILogger<HeartbeatHostedService> _logger = logger;
-    private readonly IAgentCredentialStore _credentialStore = credentialStore;
     private readonly IAgentHeartbeatClient _heartbeatClient = heartbeatClient;
     private readonly IHeartbeatMetricsCollector _metricsCollector = metricsCollector;
     private readonly HeartbeatOptions _heartbeatOptions = heartbeatOptions.Value;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        var credentialLoadResult = await _credentialStore.LoadAsync(stoppingToken);
-
-        if (credentialLoadResult.Status != AgentCredentialLoadStatus.Available)
-        {
-            _logger.LogWarning(
-                "Heartbeat service is waiting for valid agent credentials. CredentialStatus: {CredentialStatus}",
-                credentialLoadResult.Status);
-            return;
-        }
-
-        var credentials = credentialLoadResult.Credentials!;
-        var intervalSeconds = credentials.HeartbeatIntervalSeconds > 0
-            ? credentials.HeartbeatIntervalSeconds
-            : _heartbeatOptions.FallbackIntervalSeconds;
-        var interval = TimeSpan.FromSeconds(intervalSeconds);
-
-        _logger.LogInformation(
-            "Heartbeat service started. AgentId: {AgentId}; IntervalSeconds: {IntervalSeconds}",
-            credentials.AgentId,
-            intervalSeconds);
-
         while (!stoppingToken.IsCancellationRequested)
         {
+            var credentials = await credentialManager.GetAsync(stoppingToken);
+            if (credentials is null)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(5), stoppingToken);
+                continue;
+            }
             var heartbeat = await _heartbeatClient.SendAsync(
                 credentials,
                 _metricsCollector.Collect(),
@@ -50,17 +34,28 @@ public sealed class HeartbeatHostedService(
 
             if (heartbeat.Succeeded)
             {
+                await credentialManager.AcceptAsync(credentials.AgentToken, stoppingToken);
                 _logger.LogInformation("Heartbeat sent successfully. AgentId: {AgentId}", credentials.AgentId);
             }
             else
             {
+                if (heartbeat.Failure == AgentHeartbeatFailure.AuthorizationDenied)
+                    throw new InvalidOperationException("Heartbeat authorization denied. Contact the endpoint owner.");
+                if (heartbeat.Failure == AgentHeartbeatFailure.AuthenticationRejected)
+                {
+                    await credentialManager.RejectAsync(credentials.AgentToken, stoppingToken);
+                    await Task.Delay(TimeSpan.FromSeconds(1), stoppingToken);
+                    continue;
+                }
                 _logger.LogWarning(
                     "Heartbeat was not delivered. AgentId: {AgentId}; Reason: {Reason}",
                     credentials.AgentId,
                     heartbeat.Failure);
             }
 
-            await Task.Delay(interval, stoppingToken);
+            var interval = credentials.HeartbeatIntervalSeconds > 0
+                ? credentials.HeartbeatIntervalSeconds : _heartbeatOptions.FallbackIntervalSeconds;
+            await Task.Delay(TimeSpan.FromSeconds(interval), stoppingToken);
         }
     }
 }

@@ -12,7 +12,9 @@ public sealed record AgentHeartbeatResult(
 public enum AgentHeartbeatFailure
 {
     AuthenticationRejected,
+    AuthorizationDenied,
     BackendUnavailable,
+    RateLimited,
     RequestTimedOut,
     UnexpectedResponse,
 }

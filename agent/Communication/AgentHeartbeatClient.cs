@@ -27,7 +27,13 @@ public sealed class AgentHeartbeatClient(HttpClient httpClient) : IAgentHeartbea
 
             using var response = await httpClient.SendAsync(request, cancellationToken);
 
-            if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+            if (response.StatusCode == HttpStatusCode.Forbidden)
+                return AgentHeartbeatResult.Failed(AgentHeartbeatFailure.AuthorizationDenied);
+            if (response.StatusCode == HttpStatusCode.TooManyRequests)
+                return AgentHeartbeatResult.Failed(AgentHeartbeatFailure.RateLimited);
+            if ((int)response.StatusCode >= 500)
+                return AgentHeartbeatResult.Failed(AgentHeartbeatFailure.BackendUnavailable);
+            if (response.StatusCode == HttpStatusCode.Unauthorized)
             {
                 return AgentHeartbeatResult.Failed(AgentHeartbeatFailure.AuthenticationRejected);
             }

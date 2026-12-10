@@ -1,6 +1,11 @@
 const HttpError = require('../utils/httpError');
 const asyncHandler = require('../utils/asyncHandler');
 const { verifyAgentToken } = require('../utils/agentTokens');
+const { z } = require('zod');
+const claims = z.object({
+  type: z.literal('agent'), exp: z.number().int(), iat: z.number().int(),
+  sub: z.uuid(), agentId: z.uuid(), deviceUuid: z.uuid(), sid: z.uuid(),
+});
 
 const authenticateAgent = asyncHandler(async (req, res, next) => {
   const authorization = req.get('authorization');
@@ -16,22 +21,15 @@ const authenticateAgent = asyncHandler(async (req, res, next) => {
   }
 
   try {
-    const payload = verifyAgentToken(token);
-
-    if (
-      payload.type !== 'agent'
-      || !Number.isInteger(payload.exp)
-      || typeof payload.sub !== 'string'
-      || typeof payload.agentId !== 'string'
-      || typeof payload.deviceUuid !== 'string'
-    ) {
-      throw new Error('Invalid agent token payload');
-    }
+    const payload = claims.parse(verifyAgentToken(token));
+    if (payload.iat > Date.now() / 1000 + 5 || payload.iat >= payload.exp) throw new Error('Invalid agent claims');
 
     req.agent = {
       agentId: payload.agentId,
       deviceUuid: payload.deviceUuid,
       endpointId: payload.sub,
+      sessionId: payload.sid,
+      expiresAt: payload.exp * 1000,
     };
     return next();
   } catch {

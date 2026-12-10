@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
-const { closeHttp, loopbackServer } = require('./httpFixture');
+const { closeHttp, issueAgentFixture, loopbackServer } = require('./httpFixture');
 const { after, before, test } = require('node:test');
 const jwt = require('jsonwebtoken');
 const { Transport } = require('winston');
@@ -129,7 +129,7 @@ before(async () => {
     addAlert(legacy, 'RESOLVED', 'MEDIUM'),
   ]);
   [a.enrollment, b.enrollment] = await Promise.all([issue(a, 'fixture-a-token'), issue(b, 'fixture-b-token')]);
-  agentToken = require('../src/utils/agentTokens').signAgentToken({ ...a.online, endpointId: a.online.id });
+  agentToken = (await issueAgentFixture(database, a.online)).agentToken;
   beforeAudit = await snapshot();
 });
 

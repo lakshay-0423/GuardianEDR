@@ -7,6 +7,8 @@ public sealed class AgentRegistrationOptions
 {
     public const string SectionName = "Registration";
     public const string EnrollmentTokenVariable = "GUARDIAN_AGENT_Enrollment__Token";
+    public const string RecoveryTokenVariable = "GUARDIAN_AGENT_Recovery__Token";
+    public const string RecoveryEndpointVariable = "GUARDIAN_AGENT_Recovery__EndpointId";
 
     [Required]
     [Url]
@@ -15,12 +17,21 @@ public sealed class AgentRegistrationOptions
     [Range(1, 120)]
     public int TimeoutSeconds { get; init; } = 15;
 
+    [Range(5, 300)]
+    public int MaxRenewalRetrySeconds { get; init; } = 60;
+
     public bool AllowLoopbackHttp { get; init; }
 
     public string? EnrollmentToken { get; set; }
+    public string? RecoveryToken { get; set; }
+    public string? RecoveryEndpoint { get; set; }
 
-    public void LoadEnrollmentToken() =>
+    public void LoadEnrollmentToken()
+    {
         EnrollmentToken = Environment.GetEnvironmentVariable(EnrollmentTokenVariable);
+        RecoveryToken = Environment.GetEnvironmentVariable(RecoveryTokenVariable);
+        RecoveryEndpoint = Environment.GetEnvironmentVariable(RecoveryEndpointVariable);
+    }
 
     public bool AcceptsBackendUrl(bool isDevelopment) =>
         Uri.TryCreate(BackendBaseUrl, UriKind.Absolute, out var uri)

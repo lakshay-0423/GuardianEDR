@@ -37,7 +37,7 @@ public sealed class WindowsAgentCredentialStore : IAgentCredentialStore
                 DataProtectionScope.CurrentUser);
             var credentials = JsonSerializer.Deserialize<AgentCredentials>(plaintext);
 
-            return IsValid(credentials)
+            return credentials?.IsComplete() == true
                 ? AgentCredentialLoadResult.Available(credentials!)
                 : AgentCredentialLoadResult.Corrupted();
         }
@@ -84,18 +84,24 @@ public sealed class WindowsAgentCredentialStore : IAgentCredentialStore
         Directory.CreateDirectory(_storageDirectory);
 
         var plaintext = JsonSerializer.SerializeToUtf8Bytes(credentials);
-        var protectedCredentials = ProtectedData.Protect(
-            plaintext,
-            optionalEntropy: null,
-            DataProtectionScope.CurrentUser);
-        CryptographicOperations.ZeroMemory(plaintext);
+        byte[] protectedCredentials;
+        try
+        {
+            protectedCredentials = ProtectedData.Protect(plaintext, optionalEntropy: null, DataProtectionScope.CurrentUser);
+        }
+        finally { CryptographicOperations.ZeroMemory(plaintext); }
 
         var credentialsPath = GetCredentialsPath();
         var temporaryPath = Path.Combine(_storageDirectory, $"{CredentialsFileName}.{Guid.NewGuid():N}.tmp");
 
         try
         {
-            await File.WriteAllBytesAsync(temporaryPath, protectedCredentials, cancellationToken);
+            await using (var file = new FileStream(temporaryPath, FileMode.CreateNew, FileAccess.Write, FileShare.None,
+                bufferSize: 4096, FileOptions.Asynchronous | FileOptions.WriteThrough))
+            {
+                await file.WriteAsync(protectedCredentials, cancellationToken);
+                file.Flush(flushToDisk: true);
+            }
             File.Move(temporaryPath, credentialsPath, overwrite: true);
         }
         finally
@@ -110,12 +116,4 @@ public sealed class WindowsAgentCredentialStore : IAgentCredentialStore
     }
 
     private string GetCredentialsPath() => Path.Combine(_storageDirectory, CredentialsFileName);
-
-    private static bool IsValid(AgentCredentials? credentials) => credentials is
-    {
-        AgentId.Length: > 0,
-        AgentToken.Length: > 0,
-        HeartbeatIntervalSeconds: > 0,
-        RegisteredAtUtc: { } registeredAt,
-    } && registeredAt != default;
 }

@@ -7,11 +7,11 @@ const secureEnrollmentRequest = (req, res, next) => {
   res.set('Cache-Control', 'no-store');
 
   if (req.originalUrl.includes('?')) {
-    return next(new HttpError(400, 'Enrollment requests do not accept query parameters'));
+    return next(new HttpError(400, 'Endpoint credential requests do not accept query parameters'));
   }
 
   if (!hasSecureTransport(req)) {
-    return next(new HttpError(403, 'HTTPS is required for endpoint enrollment'));
+    return next(new HttpError(403, 'HTTPS is required for endpoint operations'));
   }
   return next();
 };

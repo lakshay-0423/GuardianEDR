@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const { once } = require('node:events');
-const { closeHttp, loopbackServer } = require('./httpFixture');
+const { closeHttp, issueAgentFixture, loopbackServer } = require('./httpFixture');
 const { after, afterEach, before, test: runTest } = require('node:test');
 const { PrismaClient } = require('@prisma/client');
 const jwt = require('jsonwebtoken');
@@ -89,7 +89,6 @@ const endpoint = (ownerId, hostname) => ({
   ownerId, hostname, agentId: randomUUID(), deviceUuid: randomUUID(),
   osName: 'Synthetic Windows', username: 'fixture', architecture: 'X64', agentVersion: '1.0',
 });
-const agentFixture = (record) => require('../src/utils/agentTokens').signAgentToken({ ...record, endpointId: record.id });
 
 before(async () => {
   const [fresh, upgrade] = await openFixtures(['GUARDIAN_SOCKET_TEST_DATABASE_URL', 'GUARDIAN_SOCKET_UPGRADE_DATABASE_URL']);
@@ -108,14 +107,23 @@ before(async () => {
       data: { userId: user.id, tokenHash: 'fixture-refresh-digest', expiresAt: new Date() },
       select: { id: true, userId: true, tokenHash: true, expiresAt: true, revokedAt: true, createdAt: true },
     });
+    prismaMigrate('deploy', upgrade, previousMigrationSchema('20261210090000_agent_credentials'));
+    assert.equal(await historical.dashboardSession.count(), 0);
+    const dashboardSession = await historical.dashboardSession.create({
+      data: { userId: user.id, expiresAt: new Date(Date.now() + 60_000) },
+    });
+    const linkedRefresh = await historical.refreshToken.create({
+      data: { userId: user.id, sessionId: dashboardSession.id, tokenHash: 'fixture-r4-linked', expiresAt: dashboardSession.expiresAt },
+    });
     prismaMigrate('deploy', upgrade);
     assert.match(prismaMigrate('status', upgrade), /up to date/i);
     assert.match(prismaMigrate('status', fresh), /up to date/i);
     for (const [model, record] of [[historical.user, user], [historical.endpoint, device], [historical.event, event],
-      [historical.alert, alert], [historical.enrollmentToken, enrollment], [historical.refreshToken, { ...refresh, sessionId: null }]]) {
+      [historical.alert, alert], [historical.enrollmentToken, enrollment], [historical.refreshToken, { ...refresh, sessionId: null }],
+      [historical.dashboardSession, dashboardSession], [historical.refreshToken, linkedRefresh]]) {
       assert.deepEqual(await model.findUnique({ where: { id: record.id } }), record);
     }
-    assert.equal(await historical.dashboardSession.count(), 0);
+    assert.equal(await historical.agentSession.count(), 0);
   } finally { await historical.$disconnect(); }
 
   Object.assign(process.env, {
@@ -145,7 +153,7 @@ before(async () => {
     database.endpoint.create({ data: endpoint(b.user.id, 'fixture-b') }),
     database.endpoint.create({ data: endpoint(null, 'fixture-ownerless') }),
   ]);
-  agentJwt = agentFixture(owned);
+  agentJwt = (await issueAgentFixture(database, owned)).agentToken;
   enrollment = (await request('/api/enrollment-tokens', { token: tokens(a).accessToken, body: {} })).data.token;
 });
 

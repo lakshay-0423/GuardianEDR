@@ -32,11 +32,7 @@ public sealed class AgentRegistrationService(
         try
         {
             await _credentialStore.StoreAsync(
-                new AgentCredentials(
-                    registrationResponse.AgentId!,
-                    registrationResponse.AgentToken!,
-                    registrationResponse.HeartbeatIntervalSeconds!.Value,
-                    DateTimeOffset.UtcNow),
+                registrationResponse.Credentials!,
                 cancellationToken);
         }
         catch (CryptographicException)

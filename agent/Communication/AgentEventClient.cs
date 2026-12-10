@@ -34,7 +34,13 @@ public sealed class AgentEventClient(HttpClient httpClient) : IAgentEventClient
 
             using var response = await httpClient.SendAsync(request, cancellationToken);
 
-            if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+            if (response.StatusCode == HttpStatusCode.Forbidden)
+                return AgentEventTransmissionResult.Failed(AgentEventTransmissionFailure.AuthorizationDenied);
+            if (response.StatusCode == HttpStatusCode.TooManyRequests)
+                return AgentEventTransmissionResult.Failed(AgentEventTransmissionFailure.RateLimited);
+            if ((int)response.StatusCode >= 500)
+                return AgentEventTransmissionResult.Failed(AgentEventTransmissionFailure.BackendUnavailable);
+            if (response.StatusCode == HttpStatusCode.Unauthorized)
             {
                 return AgentEventTransmissionResult.Failed(AgentEventTransmissionFailure.AuthenticationRejected);
             }
