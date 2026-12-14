@@ -50,3 +50,4 @@ See [Automated testing](docs/testing.md) for complete verification and fixture s
 See [Agent credentials](docs/agent-credentials.md) for upgrade and recovery procedures.
 See [Endpoint heartbeat reliability](docs/heartbeat.md) for the heartbeat API,
 state migration, agent retry behavior, and dashboard connectivity and containment.
+See [Windows agent end-to-end verification](docs/end-to-end-verification.md) for the isolated connectivity suite.

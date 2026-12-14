@@ -1,0 +1,235 @@
+const assert = require('node:assert/strict');
+const { spawn } = require('node:child_process');
+const { randomUUID } = require('node:crypto');
+const { once } = require('node:events');
+const { mkdtemp, readFile, rm, stat } = require('node:fs/promises');
+const { tmpdir } = require('node:os');
+const path = require('node:path');
+const { setTimeout: delay } = require('node:timers/promises');
+const { test } = require('node:test');
+const express = require('express');
+const { chromium } = require('../../frontend/node_modules/playwright');
+const { closeHttp, configureFixture, loopbackServer } = require('./httpFixture');
+const { openFixtures, prismaMigrate } = require('./disposableDatabase');
+
+test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 280000 }, async (t) => {
+  assert.equal(process.platform, 'win32');
+  const exe = path.resolve(__dirname, '../../agent/bin/Debug/net8.0-windows/Guardian.Agent.exe');
+  assert.ok((await stat(exe)).isFile());
+  const [url] = await openFixtures(['GUARDIAN_CONNECTIVITY_TEST_DATABASE_URL']);
+  prismaMigrate('deploy', url);
+  const storage = await mkdtemp(path.join(tmpdir(), 'guardian-r7-'));
+  const credentialFile = path.join(storage, 'agent-credentials.dat');
+  const frontend = express();
+  frontend.use(express.static(path.resolve(__dirname, '../../frontend/dist')));
+  frontend.get('/login', (_, res) => res.sendFile(path.resolve(__dirname, '../../frontend/dist/index.html')));
+  let app, browser, prisma, ws, server, agent, latestAgentBearer;
+  let unavailable = false;
+  const requests = [];
+  const stop = async () => {
+    if (!agent) return;
+    const running = agent;
+    agent = undefined;
+    running.child.stdin.end();
+    const state = await Promise.race([running.done, delay(6000, null, { ref: false })]);
+    if (!state) {
+      running.child.kill();
+      await running.done;
+      throw new Error('Agent did not stop gracefully');
+    }
+    return state;
+  };
+  t.after(async () => {
+    try { await stop(); } finally {
+      try { await browser?.close(); } finally {
+        ws?.close();
+        await closeHttp(server);
+        await prisma?.$disconnect();
+        await rm(storage, { recursive: true, force: true });
+      }
+    }
+  });
+  const listener = await loopbackServer((req, res) => {
+    if (req.url.startsWith('/api/agent/')) {
+      if (unavailable) { req.socket.destroy(); return; }
+      const route = req.url;
+      res.once('finish', () => {
+        requests.push({ route, status: res.statusCode });
+        if (route === '/api/agent/heartbeat' && res.statusCode === 200)
+          latestAgentBearer = req.headers.authorization?.slice('Bearer '.length);
+      });
+    }
+    (req.url.startsWith('/api/') ? app : frontend)(req, res);
+  });
+  ({ server } = listener);
+  const { base } = listener;
+  configureFixture(url, {
+    WS_ALLOWED_ORIGINS: base, ENDPOINT_STATUS_CHECK_INTERVAL_SECONDS: '1',
+    ENDPOINT_OFFLINE_THRESHOLD_SECONDS: '61', AGENT_HEARTBEAT_INTERVAL_SECONDS: '30',
+    AGENT_ACCESS_SECONDS: '30',
+  });
+  app = require('../src/app');
+  prisma = require('../src/config/prisma');
+  await prisma.$queryRaw`SELECT 1`;
+  const initialize = () => require('../src/websocket').initializeWebSocketServer(server);
+  ws = initialize();
+  const call = async (route, { bearer, body, status = 200 } = {}) => {
+    const response = await fetch(base + route, {
+      method: body === undefined ? 'GET' : 'POST',
+      headers: { ...(bearer && { authorization: `Bearer ${bearer}` }), 'content-type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    assert.equal(response.status, status, route);
+    return (await response.json()).data;
+  };
+  const wait = async (label, predicate, timeout = 40000) => {
+    const start = Date.now();
+    while (Date.now() - start < timeout) {
+      const value = await predicate();
+      if (value) {
+        t.diagnostic(`${label}: ${Date.now() - start}ms`);
+        return value;
+      }
+      await delay(200);
+    }
+    assert.fail(`Timed out waiting for ${label}`);
+  };
+  const start = async (authorization = {}) => {
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+      /^(SystemRoot|SystemDrive|PATH|TEMP|TMP|USERPROFILE|LOCALAPPDATA|APPDATA|USERNAME|COMPUTERNAME|WINDIR)$/i.test(key)));
+    Object.assign(env, {
+      DOTNET_ENVIRONMENT: 'Development',
+      GUARDIAN_AGENT_Agent__StopOnInputClosed: 'true',
+      GUARDIAN_AGENT_Registration__BackendBaseUrl: base,
+      GUARDIAN_AGENT_Registration__AllowLoopbackHttp: 'true',
+      GUARDIAN_AGENT_Registration__CredentialDirectory: storage,
+      GUARDIAN_AGENT_ProcessMonitoring__Enabled: 'false',
+      GUARDIAN_AGENT_FileMonitoring__Enabled: 'false',
+      ...authorization,
+    });
+    const child = spawn(exe, { cwd: path.dirname(exe), env, stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true });
+    child.stdin.on('error', () => {});
+    const done = once(child, 'exit');
+    agent = { child, done };
+    await once(child, 'spawn');
+  };
+  browser = await chromium.launch(process.env.GUARDIAN_CHROMIUM_CHANNEL ? { channel: process.env.GUARDIAN_CHROMIUM_CHANNEL } : {});
+  const user = async () => {
+    const body = { email: `${randomUUID()}@example.test`, password: 'Synthetic R7 password 2026' };
+    const { user: account, tokens } = await call('/api/auth/register', { body, status: 201 });
+    const page = await browser.newPage();
+    const messages = [];
+    const urls = [];
+    page.on('websocket', (socket) => {
+      urls.push(socket.url());
+      socket.on('framereceived', ({ payload }) => {
+        if (typeof payload === 'string') messages.push(JSON.parse(payload));
+      });
+    });
+    await page.goto(base + '/login');
+    await page.getByLabel('Email address').fill(body.email);
+    await page.getByLabel('Password').fill(body.password);
+    await page.getByRole('button', { name: 'Sign in' }).click();
+    await page.getByText('Realtime connected', { exact: true }).waitFor();
+    await page.getByText('No endpoints yet', { exact: true }).waitFor();
+    return { id: account.id, bearer: tokens.accessToken, page, messages, urls };
+  };
+  const [owner, foreign] = await Promise.all([user(), user()]);
+  const enrollment = await call('/api/enrollment-tokens', { bearer: owner.bearer, body: {}, status: 201 });
+  await start({ GUARDIAN_AGENT_Enrollment__Token: enrollment.token });
+  const endpoint = await wait('agent enrollment and first heartbeat', () =>
+    prisma.endpoint.findFirst({ where: { ownerId: owner.id, connectivity: 'ONLINE' } }));
+  const read = () => prisma.endpoint.findUniqueOrThrow({ where: { id: endpoint.id } });
+  const seen = (type) => owner.messages.some((message) => message.type === type && message.endpointId === endpoint.id);
+  const row = owner.page.getByRole('row').filter({ hasText: endpoint.hostname });
+  await row.getByRole('cell', { name: 'online', exact: true }).waitFor();
+  await wait('owner WebSocket enrollment and heartbeat', () => seen('endpoint.registered') && seen('heartbeat.update'));
+  assert.equal(foreign.messages.some((message) => message.endpointId === endpoint.id), false);
+  assert.equal((await call('/api/endpoints', { bearer: foreign.bearer })).endpoints.length, 0);
+  await call(`/api/endpoints/${endpoint.id}`, { bearer: foreign.bearer, status: 404 });
+  assert.equal((await call('/api/dashboard/summary', { bearer: foreign.bearer })).summary.totalEndpoints, 0);
+  const detail = (await call(`/api/endpoints/${endpoint.id}`, { bearer: owner.bearer })).endpoint;
+  assert.ok(Date.parse(detail.lastSeenAt) >= +endpoint.heartbeatReceivedAt);
+  assert.equal(detail.containment, endpoint.containment);
+  for (const metric of [detail.cpuUsage, detail.memoryUsage])
+    assert.ok(metric === null || (Number.isFinite(metric) && metric >= 0 && metric <= 100));
+  assert.ok((await prisma.enrollmentToken.findUniqueOrThrow({ where: { id: enrollment.id } })).consumedAt);
+  for (const token of [null, enrollment.token]) {
+    const denied = await fetch(base + '/api/agent/register', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...(token && { 'x-enrollment-token': token }) },
+      body: JSON.stringify({ hostname: 'fixture-replay', deviceUuid: randomUUID(), operatingSystem: 'Synthetic Windows',
+        architecture: 'X64', username: 'fixture', agentVersion: '1' }),
+    });
+    assert.equal(denied.status, 401);
+  }
+  await call('/api/agent/heartbeat', { bearer: owner.bearer, body: {}, status: 401 });
+  await call('/api/endpoints', { bearer: latestAgentBearer, status: 401 });
+  const session = await prisma.agentSession.findFirstOrThrow({ where: { endpointId: endpoint.id, revokedAt: null } });
+  const sealed = await readFile(credentialFile);
+  assert.ok(sealed.length > 0 && !sealed.includes(Buffer.from('renewableCredential')));
+  await wait('credential rotation and continued heartbeat', async () =>
+    await prisma.agentRenewal.count({ where: { sessionId: session.id, consumedAt: { not: null } } }) > 0
+    && +(await read()).heartbeatReceivedAt > +endpoint.heartbeatReceivedAt);
+  assert.ok(!sealed.equals(await readFile(credentialFile)));
+
+  const restart = async () => {
+    const before = await read();
+    await start();
+    await wait('heartbeat after credential reuse', async () =>
+      +(await read()).heartbeatReceivedAt > +before.heartbeatReceivedAt);
+  };
+  assert.equal((await stop())[0], 0);
+  await restart();
+  assert.equal(requests.filter(({ route, status }) => route === '/api/agent/register' && status === 201).length, 1);
+
+  const preOutage = await read();
+  unavailable = true;
+  ws.close();
+  await owner.page.getByText('Reconnecting realtime', { exact: true }).waitFor();
+  await delay(35000);
+  assert.equal(agent.child.exitCode, null);
+  assert.equal(+(await read()).heartbeatReceivedAt, +preOutage.heartbeatReceivedAt);
+  ws = initialize();
+  unavailable = false;
+  await wait('heartbeat after transport recovery', async () =>
+    +(await read()).heartbeatReceivedAt > +preOutage.heartbeatReceivedAt);
+  await owner.page.getByText('Realtime connected', { exact: true }).waitFor();
+  assert.ok(owner.urls.length >= 2 && [...owner.urls, ...foreign.urls].every((uri) =>
+    new URL(uri).pathname === '/ws' && !new URL(uri).search));
+
+  assert.equal((await stop())[0], 0);
+  await wait('natural offline transition', async () => (await read()).connectivity === 'OFFLINE', 65000);
+  await row.getByRole('cell', { name: 'offline', exact: true }).waitFor();
+  assert.ok(seen('endpoint.offline'));
+  assert.equal((await read()).containment, endpoint.containment);
+  await restart();
+  await row.getByRole('cell', { name: 'online', exact: true }).waitFor();
+  const manage = (operation, bearer, status = 200) =>
+    call(`/api/endpoints/${endpoint.id}/credentials/${operation}`, { bearer, body: {}, status });
+  await manage('revoke', foreign.bearer, 404);
+  const priorBearer = latestAgentBearer;
+  await manage('revoke', owner.bearer);
+  assert.ok((await prisma.agentSession.findUniqueOrThrow({ where: { id: session.id } })).revokedAt);
+  const revokedAt = +(await read()).heartbeatReceivedAt;
+  await wait('revoked agent stops following authorization rejection', () => agent.child.exitCode !== null);
+  await stop();
+  assert.equal(+(await read()).heartbeatReceivedAt, revokedAt);
+  assert.ok(requests.some(({ route, status }) => route === '/api/agent/credentials/refresh' && status === 401));
+  const recovery = await manage('recovery', owner.bearer);
+  await start({
+    GUARDIAN_AGENT_Recovery__Token: recovery.recoveryCredential,
+    GUARDIAN_AGENT_Recovery__EndpointId: endpoint.id,
+  });
+  await wait('owner-authorized recovery heartbeat', async () => +(await read()).heartbeatReceivedAt > revokedAt);
+  assert.equal(await prisma.endpoint.count(), 1);
+  assert.equal((await read()).agentId, endpoint.agentId);
+  assert.equal((await read()).ownerId, owner.id);
+  assert.equal(await prisma.agentSession.count({ where: { endpointId: endpoint.id, revokedAt: null } }), 1);
+  await call('/api/agent/heartbeat', { bearer: priorBearer, body: {}, status: 401 });
+  assert.equal(foreign.messages.some((message) => message.endpointId === endpoint.id), false);
+  await owner.page.getByRole('button', { name: 'Sign out' }).click();
+  await owner.page.getByRole('button', { name: 'Sign in' }).waitFor();
+  await foreign.page.getByText('Realtime connected', { exact: true }).waitFor();
+  assert.equal((await stop())[0], 0);
+});

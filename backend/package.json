@@ -13,7 +13,8 @@
     "test:integration": "node --test --test-timeout=90000 test/enrollment.integration.test.js",
     "test:authorization": "node --test --test-timeout=90000 test/authorization.integration.test.js",
     "test:websocket": "node --test --test-timeout=90000 test/websocket.integration.test.js",
-    "test:browser": "node --test test/dashboard.browser.test.js"
+    "test:browser": "node --test test/dashboard.browser.test.js",
+    "test:connectivity": "node --test test/connectivity.integration.test.js"
   },
   "engines": {
     "node": ">=20.0.0"

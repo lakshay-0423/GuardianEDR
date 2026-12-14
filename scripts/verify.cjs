@@ -56,6 +56,7 @@ const enrollment = ['Enrollment and historical upgrade', 'test:integration', ['G
 const rest = ['REST authorization', 'test:authorization', ['GUARDIAN_AUTHORIZATION_TEST_DATABASE_URL']];
 const socket = ['WebSockets and populated session upgrade', 'test:websocket', ['GUARDIAN_SOCKET_TEST_DATABASE_URL', 'GUARDIAN_SOCKET_UPGRADE_DATABASE_URL']];
 const browser = ['Real Chromium dashboard', 'test:browser', ['GUARDIAN_BROWSER_TEST_DATABASE_URL']];
+const connectivity = ['Windows agent end-to-end', 'test:connectivity', ['GUARDIAN_CONNECTIVITY_TEST_DATABASE_URL']];
 const modes = {
   fast: () => { unit(); frontendTests(); },
   unit,
@@ -65,6 +66,11 @@ const modes = {
   integration: async () => { buildBackend(); await integration([enrollment, rest, socket]); },
   migrations: async () => { buildBackend(); await integration([enrollment, socket]); },
   browser: async () => { buildBackend(); buildFrontend(); await integration([browser]); },
+  connectivity: async () => {
+    if (!windows) throw new Error('Connectivity verification requires Windows and DPAPI');
+    buildBackend(); buildFrontend(); agent();
+    await integration([connectivity]);
+  },
   server: async () => { buildBackend(); unit(); await integration([enrollment, rest, socket]); },
   all: async () => {
     if (!windows) throw new Error('Complete verification requires Windows. Use server, frontend and browser separately on Linux.');

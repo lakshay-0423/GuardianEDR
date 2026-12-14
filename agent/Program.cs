@@ -56,7 +56,10 @@ builder.Services
     .ValidateOnStart();
 
 builder.Services.AddSingleton<ISystemInformationCollector, SystemInformationCollector>();
-builder.Services.AddSingleton<IAgentCredentialStore, WindowsAgentCredentialStore>();
+builder.Services.AddSingleton<IAgentCredentialStore>(_ =>
+    builder.Configuration["Registration:CredentialDirectory"] is { Length: > 0 } directory
+        ? new WindowsAgentCredentialStore(Path.GetFullPath(directory))
+        : new WindowsAgentCredentialStore());
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<AgentCredentialManager>();
 builder.Services.AddSingleton<IAgentRegistrationService, AgentRegistrationService>();
@@ -109,4 +112,13 @@ builder.Services.AddHostedService<ProcessEventTransmissionHostedService>();
 builder.Services.AddHostedService<FileMonitoringHostedService>();
 
 using var host = builder.Build();
+if (builder.Environment.IsDevelopment() && builder.Configuration.GetValue<bool>("Agent:StopOnInputClosed"))
+{
+    var lifetime = host.Services.GetRequiredService<IHostApplicationLifetime>();
+    _ = Task.Run(async () =>
+    {
+        while (await Console.In.ReadLineAsync() is not null) { }
+        lifetime.StopApplication();
+    });
+}
 await host.RunAsync();
