@@ -1,40 +1,18 @@
 const prisma = require('../config/prisma');
 
-const markInactiveEndpointsOffline = async (offlineThresholdSeconds) => {
-  const cutoff = new Date(Date.now() - (offlineThresholdSeconds * 1000));
-  const staleEndpoints = await prisma.endpoint.findMany({
-    where: {
-      lastSeenAt: { lt: cutoff },
-      status: 'ONLINE',
-    },
-    select: {
-      agentId: true,
-      cpuUsage: true,
-      hostname: true,
-      id: true,
-      lastSeenAt: true,
-      memoryUsage: true,
-    },
-  });
-
-  const transitionedEndpoints = [];
-
-  for (const endpoint of staleEndpoints) {
-    const update = await prisma.endpoint.updateMany({
-      where: {
-        id: endpoint.id,
-        lastSeenAt: { lt: cutoff },
-        status: 'ONLINE',
-      },
-      data: { status: 'OFFLINE' },
-    });
-
-    if (update.count === 1) {
-      transitionedEndpoints.push({ ...endpoint, status: 'OFFLINE' });
-    }
-  }
-
-  return transitionedEndpoints;
-};
+const markInactiveEndpointsOffline = (offlineThresholdSeconds) => prisma.$queryRaw`
+  WITH stale AS (
+    SELECT "id" FROM "Endpoint"
+    WHERE "connectivity" = 'ONLINE' AND "ownerId" IS NOT NULL
+      AND "heartbeatReceivedAt" < statement_timestamp() - make_interval(secs => ${offlineThresholdSeconds}::integer)
+    ORDER BY "heartbeatReceivedAt"
+    LIMIT 500
+    FOR UPDATE SKIP LOCKED
+  )
+  UPDATE "Endpoint" AS endpoint
+  SET "connectivity" = 'OFFLINE', "updatedAt" = statement_timestamp()
+  FROM stale WHERE endpoint."id" = stale."id"
+  RETURNING endpoint."id"
+`;
 
 module.exports = { markInactiveEndpointsOffline };

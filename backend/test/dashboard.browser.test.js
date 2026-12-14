@@ -25,7 +25,7 @@ test('Chromium verifies login, isolation, notification delivery, logout, switchi
       await prisma?.$disconnect();
     }
   });
-  configureFixture(url, { WS_ALLOWED_ORIGINS: base });
+  configureFixture(url, { WS_ALLOWED_ORIGINS: base, ENDPOINT_STATUS_CHECK_INTERVAL_SECONDS: '1' });
   backend = require('../src/app');
   prisma = require('../src/config/prisma');
   manager = require('../src/websocket').initializeWebSocketServer(server);
@@ -42,17 +42,17 @@ test('Chromium verifies login, isolation, notification delivery, logout, switchi
   };
   const enroll = async (user, hostname) => {
     const { token } = await post('/api/enrollment-tokens', {}, { authorization: `Bearer ${user.tokens.accessToken}` });
-    const { agentId } = await post('/api/agent/register', {
+    const { endpointId, agentToken } = await post('/api/agent/register', {
       hostname, operatingSystem: 'Synthetic Windows', deviceUuid: randomUUID(), architecture: 'X64',
       username: 'fixture', agentVersion: '1',
     }, { 'x-enrollment-token': token });
-    return prisma.endpoint.findUniqueOrThrow({ where: { agentId } });
+    return { endpointId, agentToken };
   };
   const [a, b] = await Promise.all(['a', 'b'].map(fixture));
   const [ea, eb] = await Promise.all([enroll(a, 'fixture-host-a'), enroll(b, 'fixture-host-b')]);
   await enroll(b, 'fixture-host-b-second');
   await prisma.event.createMany({ data: [ea, eb].map((endpoint, i) => ({
-    endpointId: endpoint.id, eventType: 'PROCESS_STARTED', payload: { processName: `fixture-process-${i}` },
+    endpointId: endpoint.endpointId, eventType: 'PROCESS_STARTED', payload: { processName: `fixture-process-${i}` },
   })) });
   browser = await chromium.launch(process.env.GUARDIAN_CHROMIUM_CHANNEL ? { channel: process.env.GUARDIAN_CHROMIUM_CHANNEL } : {});
   t.diagnostic(`Chromium ${browser.version()}`);
@@ -90,6 +90,30 @@ test('Chromium verifies login, isolation, notification delivery, logout, switchi
   await Promise.all([login(pa, a), login(pb, b)]);
   await verifyInventory(pa, 'fixture-host-a', 'fixture-host-b', 1);
   await verifyInventory(pb, 'fixture-host-b', 'fixture-host-a', 2);
+  const row = pa.getByRole('row', { name: /fixture-host-a/ });
+  await row.getByRole('cell', { name: 'unknown', exact: true }).waitFor();
+  await prisma.endpoint.update({ where: { id: ea.endpointId }, data: { containment: 'ISOLATED' } });
+  const heartbeat = async () => {
+    const response = await fetch(base + '/api/agent/heartbeat', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${ea.agentToken}`, 'content-type': 'application/json' },
+      body: '{}',
+    });
+    assert.equal(response.status, 200);
+    await response.json();
+  };
+  await heartbeat();
+  await row.getByRole('cell', { name: 'online', exact: true }).waitFor();
+  await row.getByRole('cell', { name: 'Isolation recorded', exact: true }).waitFor();
+  const aSummary = pa.getByRole('region', { name: 'Endpoint security summary' });
+  assert.match(await aSummary.innerText(), /Online endpoints\s+1\s/);
+  assert.match(await aSummary.innerText(), /Isolation recorded\s+1\s/);
+  assert.match(await pb.getByRole('region', { name: 'Endpoint security summary' }).innerText(), /Isolation recorded\s+0\s/);
+  await prisma.endpoint.update({ where: { id: ea.endpointId }, data: { heartbeatReceivedAt: new Date(0) } });
+  await row.getByRole('cell', { name: 'offline', exact: true }).waitFor();
+  await row.getByRole('cell', { name: 'Isolation recorded', exact: true }).waitFor();
+  await heartbeat();
+  await row.getByRole('cell', { name: 'online', exact: true }).waitFor();
   for (const [page, own, hidden] of [[pa, 0, 1], [pb, 1, 0]]) {
     await page.getByRole('link', { name: /Event logs/ }).click();
     await page.getByText(`fixture-process-${own}`, { exact: true }).waitFor();

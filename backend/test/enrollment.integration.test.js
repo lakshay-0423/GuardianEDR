@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const { once } = require('node:events');
-const { closeHttp, issueAgentFixture, loopbackServer } = require('./httpFixture');
+const { closeHttp, insertHistoricalEndpoint, issueAgentFixture, loopbackServer } = require('./httpFixture');
 const { after, before, test } = require('node:test');
 const { PrismaClient } = require('@prisma/client');
 const jwt = require('jsonwebtoken');
@@ -27,6 +27,11 @@ const inventory = (override = {}) => ({
 const asEndpoint = ({ deviceUuid, hostname, operatingSystem, architecture, username, agentVersion }, ownerId) => ({
   deviceUuid, hostname, osName: operatingSystem, architecture, username, agentVersion, ownerId, agentId: randomUUID(),
 });
+const historicalEndpointFields = Object.fromEntries(
+  ['id', 'ownerId', 'agentId', 'deviceUuid', 'hostname', 'ipAddress', 'osName', 'architecture',
+    'username', 'agentVersion', 'status', 'cpuUsage', 'memoryUsage', 'lastSeenAt', 'createdAt', 'updatedAt']
+    .map((field) => [field, true]),
+);
 const heartbeat = () => ({ cpuUsage: 5, memoryUsage: 10, timestamp: new Date().toISOString() });
 const event = () => ({
   eventType: 'PROCESS_STARTED',
@@ -84,8 +89,8 @@ before(async () => {
 
   upgrade = new PrismaClient({ datasourceUrl: upgradeUrl });
   const owner = await upgrade.user.create({ data: { email: 'legacy@example.test', passwordHash: 'fixture' } });
-  const endpoint = await upgrade.endpoint.create({ data: asEndpoint(inventory()) });
-  const ownedEndpoint = await upgrade.endpoint.create({ data: asEndpoint(inventory(), owner.id) });
+  const endpoint = await insertHistoricalEndpoint(upgrade, asEndpoint(inventory()));
+  const ownedEndpoint = await insertHistoricalEndpoint(upgrade, asEndpoint(inventory(), owner.id));
   const savedEvent = await upgrade.event.create({
     data: { endpointId: endpoint.id, eventType: 'PROCESS_STARTED', payload: { processId: 1 } },
   });
@@ -138,7 +143,8 @@ test('populated upgrade preserves both endpoint identities and related historica
     [upgrade.user, legacy.owner], [upgrade.endpoint, legacy.endpoint], [upgrade.endpoint, legacy.ownedEndpoint],
     [upgrade.event, legacy.savedEvent], [upgrade.alert, legacy.alert], [upgrade.refreshToken, legacy.refresh],
   ]) {
-    assert.deepEqual(await model.findUniqueOrThrow({ where: { id: original.id } }), original);
+    const select = model === upgrade.endpoint ? historicalEndpointFields : undefined;
+    assert.deepEqual(await model.findUniqueOrThrow({ where: { id: original.id }, select }), original);
   }
   assert.equal(await upgrade.enrollmentToken.count(), 0);
 });
@@ -406,7 +412,7 @@ test('legacy ownerless endpoints cannot enroll, send data, or appear in authenti
   assert.deepEqual((await request('/api/endpoints', { bearer: user.bearer })).body.data.endpoints, []);
   assert.deepEqual((await request(`/api/events?endpointId=${endpoint.id}`, { bearer: user.bearer })).body.data.events, []);
   assert.deepEqual((await request('/api/dashboard/summary', { bearer: user.bearer })).body.data.summary, {
-    totalEndpoints: 0, onlineEndpoints: 0, offlineEndpoints: 0, totalAlerts: 0,
+    totalEndpoints: 0, onlineEndpoints: 0, offlineEndpoints: 0, unknownEndpoints: 0, isolatedEndpoints: 0, totalAlerts: 0,
   });
   assert.deepEqual(await prisma.endpoint.findUnique({ where: { id: endpoint.id } }), endpoint);
   assert.equal(await prisma.event.count({ where: { endpointId: endpoint.id } }), 1);
@@ -425,9 +431,9 @@ test('dashboard sockets reject bootstrap secrets in URLs and offline monitoring 
     const signed = response.body.data.agentToken;
     assert.equal((await request('/api/agent/heartbeat', { method: 'POST', bearer: signed, json: heartbeat() })).status, 200);
     await prisma.alert.create({ data: { endpointId: endpoint.id, type: 'fixture', title: 'Fixture', severity: 'LOW' } });
-    await prisma.endpoint.update({ where: { id: endpoint.id }, data: { lastSeenAt: new Date(0) } });
+    await prisma.endpoint.update({ where: { id: endpoint.id }, data: { heartbeatReceivedAt: new Date(0) } });
     const timeout = Date.now() + 5000;
-    while ((await prisma.endpoint.findUnique({ where: { id: endpoint.id } })).status !== 'OFFLINE') {
+    while ((await prisma.endpoint.findUnique({ where: { id: endpoint.id } })).connectivity !== 'OFFLINE') {
       assert.ok(Date.now() < timeout, 'offline monitor did not transition the fixture');
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
@@ -449,6 +455,113 @@ const manage = (user, endpointId, operation) => request(`/api/endpoints/${endpoi
   method: 'POST', bearer: user.bearer,
 });
 const sendHeartbeat = (bearer) => request('/api/agent/heartbeat', { method: 'POST', bearer, json: heartbeat() });
+
+const postHeartbeat = (bearer, json, raw) => request('/api/agent/heartbeat', { method: 'POST', bearer, json, raw });
+const openStream = (bearer) => request('/api/agent/heartbeat/stream', { method: 'POST', bearer, json: {} });
+const newAgent = async () => (await enroll((await issue(userA)).token, inventory())).body.data;
+const readEndpoint = (id) => prisma.endpoint.findUniqueOrThrow({ where: { id } });
+
+test('heartbeat authenticates only current R5 agent sessions and validates the strict contract', async () => {
+  const agent = await newAgent();
+  const { agentToken, endpointId } = agent;
+  const initial = await readEndpoint(endpointId);
+  assert.equal(initial.connectivity, 'UNKNOWN');
+  assert.equal(initial.heartbeatReceivedAt, null);
+  const expired = agentTokens.signAgentToken({
+    ...initial, endpointId, sessionId: agent.credentialSessionId, expiresIn: -1,
+  });
+  for (const token of [expired, userA.bearer, (await issue(userA)).token]) {
+    assert.equal((await postHeartbeat(token, {})).status, 401);
+    assert.equal((await openStream(token)).status, 401);
+  }
+  for (const json of [
+    { cpuUsage: -1 }, { memoryUsage: 101 }, { cpuUsage: '50' },
+    { timestamp: '2026-12-10T00:00:00' }, { timestamp: 100 }, { timestamp: null },
+    { endpointId }, { agentId: agent.agentId }, { ownerId: userB.id },
+    { connectivity: 'OFFLINE' }, { containment: 'ISOLATED' },
+    { streamId: randomUUID() }, { streamId: randomUUID(), sequence: 2147483648 },
+  ]) assert.equal((await postHeartbeat(agentToken, json)).status, 400);
+  assert.equal((await postHeartbeat(agentToken, undefined, '{"cpuUsage":1e3000}')).status, 400);
+  assert.deepEqual(await readEndpoint(endpointId), initial);
+  assert.equal((await postHeartbeat(agentToken, {})).status, 200);
+  assert.equal((await manage(userA, endpointId, 'revoke')).status, 200);
+  const revoked = await readEndpoint(endpointId);
+  assert.equal((await postHeartbeat(agentToken, {})).status, 401);
+  assert.equal((await openStream(agentToken)).status, 401);
+  assert.deepEqual(await readEndpoint(endpointId), revoked);
+});
+
+test('server liveness ignores agent clocks and preserves ownership and recorded containment', async () => {
+  const { endpointId, agentToken } = await newAgent();
+  await prisma.endpoint.update({ where: { id: endpointId }, data: { connectivity: 'OFFLINE', containment: 'ISOLATED' } });
+  const [{ before }] = await prisma.$queryRaw`SELECT clock_timestamp() AS before`;
+  const future = await postHeartbeat(agentToken, { timestamp: '2099-01-01T00:00:00Z' });
+  const stale = await postHeartbeat(agentToken, { timestamp: '2000-01-01T00:00:00-05:00' });
+  const [{ after }] = await prisma.$queryRaw`SELECT clock_timestamp() AS after`;
+  assert.equal(future.status, 200);
+  assert.equal(stale.status, 200);
+  const first = Date.parse(future.body.data.endpoint.lastSeenAt);
+  const last = Date.parse(stale.body.data.endpoint.lastSeenAt);
+  assert.ok(first >= +before - 1 && last >= first && last <= +after + 1);
+  assert.equal(stale.body.data.endpoint.connectivity, 'ONLINE');
+  assert.equal(stale.body.data.endpoint.containment, 'ISOLATED');
+  const current = await readEndpoint(endpointId);
+  assert.equal(current.ownerId, userA.id);
+  assert.equal(current.lastSeenAt, null);
+  assert.equal(+current.heartbeatReceivedAt, last);
+});
+
+test('metric streams order concurrent updates, survive renewal and reset after agent restart', async () => {
+  const agent = await newAgent();
+  const { endpointId, agentToken } = agent;
+  const opened = await openStream(agentToken);
+  assert.equal(opened.status, 201);
+  const { streamId } = opened.body.data;
+  const send = (sequence, cpuUsage) => postHeartbeat(agentToken, { streamId, sequence, cpuUsage, memoryUsage: 30 });
+  const responses = await Promise.all([send(3, 33), send(2, 22), send(1, 11)]);
+  assert.ok(responses.every(({ status }) => status === 200));
+  await send(3, 99);
+  await postHeartbeat(agentToken, { cpuUsage: 88, memoryUsage: 88 });
+  assert.equal((await readEndpoint(endpointId)).cpuUsage, 33);
+  const renewed = await renew(agent);
+  assert.equal(renewed.status, 200);
+  const rotated = renewed.body.data.agentToken;
+  assert.equal((await postHeartbeat(rotated, { streamId, sequence: 2147483647, cpuUsage: 0 })).status, 200);
+  const sample = await readEndpoint(endpointId);
+  assert.equal(sample.cpuUsage, 0);
+  assert.equal(sample.memoryUsage, null);
+  const restarted = (await openStream(rotated)).body.data.streamId;
+  assert.notEqual(restarted, streamId);
+  assert.equal((await postHeartbeat(rotated, { streamId, sequence: 2147483647, cpuUsage: 88 })).body.data.streamCurrent, false);
+  assert.equal((await postHeartbeat(rotated, { streamId: restarted, sequence: 1, memoryUsage: 44 })).body.data.streamCurrent, true);
+  const current = await readEndpoint(endpointId);
+  assert.deepEqual([current.heartbeatSequence, current.cpuUsage, current.memoryUsage], [1, null, 44]);
+});
+
+test('PostgreSQL offline scans skip in-flight rows, are idempotent and preserve containment', async () => {
+  const { markInactiveEndpointsOffline } = require('../src/services/endpointStatus.service');
+  const { endpointId, agentToken } = await newAgent();
+  const stale = { heartbeatReceivedAt: new Date(Date.now() - 60_000), connectivity: 'ONLINE', containment: 'ISOLATED' };
+  const ownerless = await prisma.endpoint.create({ data: { ...asEndpoint(inventory()), ...stale } });
+  await prisma.endpoint.update({ where: { id: endpointId }, data: stale });
+  let delivery;
+  await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT "id" FROM "Endpoint" WHERE "id" = ${endpointId}::uuid FOR UPDATE`;
+    delivery = postHeartbeat(agentToken, {});
+    const skipped = await markInactiveEndpointsOffline(30);
+    assert.ok(skipped.every(({ id }) => id !== endpointId));
+  });
+  assert.equal((await delivery).status, 200);
+  assert.ok((await markInactiveEndpointsOffline(30)).every(({ id }) => id !== endpointId));
+  await prisma.endpoint.update({ where: { id: endpointId }, data: stale });
+  const scans = await Promise.all(Array.from({ length: 4 }, () => markInactiveEndpointsOffline(30)));
+  assert.equal(scans.flat().filter(({ id }) => id === endpointId).length, 1);
+  assert.equal((await readEndpoint(ownerless.id)).connectivity, 'ONLINE');
+  const offline = await readEndpoint(endpointId);
+  assert.equal(offline.connectivity, 'OFFLINE');
+  assert.equal(offline.containment, 'ISOLATED');
+  assert.equal((await postHeartbeat(agentToken, {})).body.data.endpoint.connectivity, 'ONLINE');
+});
 
 test('renewals are digested, rotate atomically, and concurrent replay revokes the family', async () => {
   const enrollment = await issue(userA);

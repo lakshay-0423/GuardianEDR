@@ -1,6 +1,7 @@
 const prisma = require('../config/prisma');
 const HttpError = require('../utils/httpError');
 const { getDashboardEndpointFilter } = require('./endpointAccess.service');
+const { heartbeatFields, projectEndpointState } = require('./endpointProjection');
 
 const endpointFields = {
   id: true,
@@ -8,17 +9,16 @@ const endpointFields = {
   hostname: true,
   ipAddress: true,
   osName: true,
-  status: true,
-  lastSeenAt: true,
+  ...heartbeatFields,
   createdAt: true,
   updatedAt: true,
 };
 
-const listEndpoints = (userId) => prisma.endpoint.findMany({
+const listEndpoints = async (userId) => (await prisma.endpoint.findMany({
   where: getDashboardEndpointFilter(userId),
   select: endpointFields,
   orderBy: { updatedAt: 'desc' },
-});
+})).map(projectEndpointState);
 
 const getEndpointById = async (userId, endpointId) => {
   const endpoint = await prisma.endpoint.findFirst({
@@ -30,7 +30,7 @@ const getEndpointById = async (userId, endpointId) => {
     throw new HttpError(404, 'Endpoint not found');
   }
 
-  return endpoint;
+  return projectEndpointState(endpoint);
 };
 
 const listEndpointEvents = async (userId, endpointId, limit) => {

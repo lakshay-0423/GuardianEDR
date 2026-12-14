@@ -17,6 +17,7 @@ const router = express.Router();
 
 router.post('/register', requireEnrollmentToken, validateBody(agentRegisterSchema), agentController.register);
 router.post('/heartbeat', authenticateAgent, validateBody(agentHeartbeatSchema), agentController.heartbeat);
+router.post('/heartbeat/stream', authenticateAgent, validateBody(z.object({}).strict()), agentController.openHeartbeatStream);
 router.post('/events', authenticateAgent, validateBody(agentProcessEventSchema), agentController.ingestEvent);
 router.post('/credentials/refresh', validateBody(z.object({
   endpointId: z.uuid(), agentId: z.uuid(), renewableCredential: enrollmentTokenSchema,

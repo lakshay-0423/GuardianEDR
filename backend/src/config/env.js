@@ -43,6 +43,14 @@ const environmentSchema = z.object({
   WS_PING_INTERVAL_MS: integer(100, 60000, 30000),
   WS_MAX_AGE_SECONDS: integer(1, 86400, 1800),
 }).superRefine((environment, context) => {
+  if (environment.ENDPOINT_OFFLINE_THRESHOLD_SECONDS
+    < 2 * environment.AGENT_HEARTBEAT_INTERVAL_SECONDS + environment.ENDPOINT_STATUS_CHECK_INTERVAL_SECONDS) {
+    context.addIssue({
+      code: 'custom',
+      path: ['ENDPOINT_OFFLINE_THRESHOLD_SECONDS'],
+      message: 'Offline threshold must cover two heartbeat intervals and one status check interval',
+    });
+  }
   if (environment.NODE_ENV === 'production' && environment.WS_ALLOWED_ORIGINS?.some((origin) => !origin.startsWith('https://'))) {
     context.addIssue({ code: 'custom', path: ['WS_ALLOWED_ORIGINS'], message: 'Production origins must use HTTPS' });
   }

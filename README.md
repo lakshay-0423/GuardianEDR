@@ -48,3 +48,5 @@ See [WebSocket security](docs/websocket-security.md) for real-time dashboard set
 the dashboard session migration.
 See [Automated testing](docs/testing.md) for complete verification and fixture setup.
 See [Agent credentials](docs/agent-credentials.md) for upgrade and recovery procedures.
+See [Endpoint heartbeat reliability](docs/heartbeat.md) for the heartbeat API,
+state migration, agent retry behavior, and dashboard connectivity and containment.

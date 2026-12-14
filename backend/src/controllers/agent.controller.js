@@ -18,14 +18,19 @@ const register = asyncHandler(async (req, res) => {
 });
 
 const heartbeat = asyncHandler(async (req, res) => {
-  const endpoint = await agentService.recordHeartbeat(req.agent, req.body);
-  publish('heartbeat.update', endpoint.id);
+  const { endpoint, publishUpdate, streamCurrent } = await agentService.recordHeartbeat(req.agent, req.body);
+  if (publishUpdate) publish('heartbeat.update', endpoint.id);
 
   res.status(200).json({
     success: true,
     message: 'Heartbeat received successfully',
-    data: { endpoint },
+    data: { endpoint, streamCurrent },
   });
+});
+
+const openHeartbeatStream = asyncHandler(async (req, res) => {
+  const data = await agentService.openHeartbeatStream(req.agent);
+  res.status(201).json({ success: true, data });
 });
 
 const ingestEvent = asyncHandler(async (req, res) => {
@@ -41,5 +46,6 @@ const ingestEvent = asyncHandler(async (req, res) => {
 module.exports = {
   heartbeat,
   ingestEvent,
+  openHeartbeatStream,
   register,
 };

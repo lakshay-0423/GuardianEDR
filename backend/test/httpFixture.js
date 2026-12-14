@@ -28,4 +28,20 @@ const configureFixture = (url, settings = {}) => {
 const issueAgentFixture = (database, endpoint) => database.$transaction((tx) =>
   require('../src/services/agentCredentials.service').createSession(tx, endpoint));
 
-module.exports = { closeHttp, configureFixture, issueAgentFixture, loopbackServer };
+// Use the columns available to the historical schema before deploying R6.
+const insertHistoricalEndpoint = async (db, {
+  ownerId, agentId, deviceUuid, hostname, osName, architecture, username, agentVersion,
+  status = 'OFFLINE', lastSeenAt = null, cpuUsage = null,
+}) => {
+  const [row] = await db.$queryRaw`
+    INSERT INTO "Endpoint" ("id", "ownerId", "agentId", "deviceUuid", "hostname", "osName",
+      "architecture", "username", "agentVersion", "status", "lastSeenAt", "cpuUsage", "updatedAt")
+    VALUES (${randomUUID()}::uuid, ${ownerId ?? null}::uuid, ${agentId}, ${deviceUuid}::uuid,
+      ${hostname}, ${osName}, ${architecture}, ${username}, ${agentVersion},
+      ${status}::"EndpointStatus", ${lastSeenAt}::timestamptz, ${cpuUsage}::real, now())
+    RETURNING *
+  `;
+  return row;
+};
+
+module.exports = { closeHttp, configureFixture, insertHistoricalEndpoint, issueAgentFixture, loopbackServer };

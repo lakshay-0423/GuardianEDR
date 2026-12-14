@@ -13,6 +13,17 @@ enum EndpointStatus {
   ISOLATED
 }
 
+enum EndpointConnectivity {
+  UNKNOWN
+  ONLINE
+  OFFLINE
+}
+
+enum EndpointContainment {
+  NOT_ISOLATED
+  ISOLATED
+}
+
 enum AlertSeverity {
   LOW
   MEDIUM
@@ -56,6 +67,12 @@ model Endpoint {
   cpuUsage     Float?         @db.Real
   memoryUsage  Float?         @db.Real
   lastSeenAt   DateTime?      @db.Timestamptz(3)
+  connectivity EndpointConnectivity @default(UNKNOWN)
+  containment EndpointContainment @default(NOT_ISOLATED)
+  heartbeatReceivedAt DateTime? @db.Timestamptz(3)
+  heartbeatStreamId String? @db.Uuid
+  heartbeatStreamSessionId String? @db.Uuid
+  heartbeatSequence Int?
   createdAt    DateTime       @default(now()) @db.Timestamptz(3)
   updatedAt    DateTime       @updatedAt @db.Timestamptz(3)
   owner        User?          @relation(fields: [ownerId], references: [id], onDelete: Restrict)
@@ -67,6 +84,7 @@ model Endpoint {
 
   @@unique([ownerId, hostname])
   @@index([status, lastSeenAt])
+  @@index([connectivity, heartbeatReceivedAt])
   @@index([ownerId])
 }
 

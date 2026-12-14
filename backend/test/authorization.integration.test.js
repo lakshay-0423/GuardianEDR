@@ -47,9 +47,9 @@ const issue = async (user, label) => {
   return result.body.data;
 };
 
-const addEndpoint = (ownerId, hostname, status) => database.endpoint.create({
+const addEndpoint = (ownerId, hostname, connectivity, containment = 'NOT_ISOLATED') => database.endpoint.create({
   data: {
-    ownerId, hostname, status, username: 'synthetic', osName: 'Synthetic Windows',
+    ownerId, hostname, connectivity, containment, username: 'synthetic', osName: 'Synthetic Windows',
     architecture: 'X64', agentVersion: '1.0', agentId: randomUUID(), deviceUuid: randomUUID(),
   },
 });
@@ -104,9 +104,9 @@ before(async () => {
 
   [a, b, c] = await Promise.all(['a', 'b', 'c'].map(signup));
   [a.online, a.offline, a.empty, b.online, b.second, legacy] = await Promise.all([
-    addEndpoint(a.id, 'fixture-a-online', 'ONLINE'),
+    addEndpoint(a.id, 'fixture-a-online', 'ONLINE', 'ISOLATED'),
     addEndpoint(a.id, 'fixture-a-offline', 'OFFLINE'),
-    addEndpoint(a.id, 'fixture-a-empty', 'ISOLATED'),
+    addEndpoint(a.id, 'fixture-a-empty', 'UNKNOWN'),
     addEndpoint(b.id, 'fixture-b-online', 'ONLINE'),
     addEndpoint(b.id, 'fixture-b-second', 'ONLINE'),
     addEndpoint(null, 'fixture-legacy-ownerless', 'ONLINE'),
@@ -209,7 +209,8 @@ test('endpoint detail projects safe metadata and hides foreign and legacy IDs li
     assert.equal(result.status, 200);
     assert.equal(result.body.data.endpoint.id, own.id);
     assert.deepEqual(Object.keys(result.body.data.endpoint).sort(),
-      ['agentId', 'createdAt', 'hostname', 'id', 'ipAddress', 'lastSeenAt', 'osName', 'status', 'updatedAt']);
+      ['agentId', 'connectivity', 'containment', 'cpuUsage', 'createdAt', 'hostname', 'id',
+        'ipAddress', 'lastSeenAt', 'memoryUsage', 'osName', 'status', 'updatedAt']);
     const missing = await get(user, idPath(unknownEndpoint));
     assert.equal(missing.status, 404);
     for (const hidden of [foreign, legacy]) assert.deepEqual(await get(user, idPath(hidden.id)), missing);
@@ -279,9 +280,9 @@ test('global event filters and pagination constrain both rows and counts to the 
 
 test('dashboard summaries use exact owner endpoint and alert totals even for cross-linked source events', async () => {
   for (const [user, expected] of [
-    [a, { totalEndpoints: 3, onlineEndpoints: 1, offlineEndpoints: 1, totalAlerts: 3 }],
-    [b, { totalEndpoints: 2, onlineEndpoints: 2, offlineEndpoints: 0, totalAlerts: 1 }],
-    [c, { totalEndpoints: 0, onlineEndpoints: 0, offlineEndpoints: 0, totalAlerts: 0 }],
+    [a, { totalEndpoints: 3, onlineEndpoints: 1, offlineEndpoints: 1, unknownEndpoints: 1, isolatedEndpoints: 1, totalAlerts: 3 }],
+    [b, { totalEndpoints: 2, onlineEndpoints: 2, offlineEndpoints: 0, unknownEndpoints: 0, isolatedEndpoints: 0, totalAlerts: 1 }],
+    [c, { totalEndpoints: 0, onlineEndpoints: 0, offlineEndpoints: 0, unknownEndpoints: 0, isolatedEndpoints: 0, totalAlerts: 0 }],
   ]) {
     const response = await get(user, `${summaryPath}?ownerId=${legacy.id}`);
     assert.equal(response.status, 200);

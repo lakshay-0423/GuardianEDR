@@ -101,6 +101,8 @@ const DashboardPage = () => {
               <StatCard label="Total endpoints" value={summary.totalEndpoints} tone="neutral" />
               <StatCard label="Online endpoints" value={summary.onlineEndpoints} tone="success" />
               <StatCard label="Offline endpoints" value={summary.offlineEndpoints} tone="muted" />
+              <StatCard label="Unknown connectivity" value={summary.unknownEndpoints} tone="muted" />
+              <StatCard label="Isolation recorded" value={summary.isolatedEndpoints} tone="neutral" />
               <StatCard label="Total alerts" value={summary.totalAlerts} tone="alert" />
             </section>
 
@@ -125,7 +127,8 @@ const DashboardPage = () => {
                       <tr>
                         <th>Endpoint</th>
                         <th>Platform</th>
-                        <th>Status</th>
+                        <th>Connectivity</th>
+                        <th>Containment record</th>
                         <th>Last seen</th>
                       </tr>
                     </thead>
@@ -138,10 +141,11 @@ const DashboardPage = () => {
                           </td>
                           <td>{endpoint.osName ?? 'Unknown'}</td>
                           <td>
-                            <span className={`endpoint-status endpoint-status--${endpoint.status.toLowerCase()}`}>
-                              {endpoint.status.toLowerCase()}
+                            <span className={`endpoint-status endpoint-status--${endpoint.connectivity.toLowerCase()}`}>
+                              {endpoint.connectivity.toLowerCase()}
                             </span>
                           </td>
+                          <td>{endpoint.containment === 'ISOLATED' ? 'Isolation recorded' : 'No isolation recorded'}</td>
                           <td>{formatLastSeen(endpoint.lastSeenAt)}</td>
                         </tr>
                       ))}

@@ -31,3 +31,5 @@ DPAPI CurrentUser protects the complete versioned credential set. Replacement us
 On startup without credentials the agent requires enrollment authorization. Corrupt or legacy storage requires explicit recovery. Initial enrollment and recovery retry transient failures up to three total attempts using the same authorization. The workers stay gated until credentials are persisted. If a response was lost, verify whether the endpoint or recovery operation committed before asking the owner to authorize another attempt. The existing in-memory telemetry queue can drop events when full, and shutdown can discard buffered events.
 
 Use `node scripts/verify.cjs all` with the dedicated fixture instance. The enrollment integration suite covers refresh and recovery transactions. The Windows harness runs DPAPI and credential-manager cases with synthetic communication. [Testing setup](testing.md)
+
+Heartbeat metric ordering retains its stream when access credentials rotate within the same R5 session. [Heartbeat architecture](heartbeat.md)

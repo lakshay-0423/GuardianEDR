@@ -34,6 +34,10 @@ var checks = new (string Name, Func<Task> Run)[]
     ("explicit recovery config exchanges authorization and persists credentials before workers start", CheckRecovery),
     ("unsupported credential storage schema requires recovery", CheckLegacyStorage),
     ("renewal HTTP uses a JSON body and classifies transient and invalid responses", CheckRenewalHttp),
+    ("heartbeat HTTP serializes the contract and handles Retry-After, timeouts and cancellation", HeartbeatChecks.HttpAsync),
+    ("heartbeat metrics handle initial sampling, native failure and numeric bounds", HeartbeatChecks.MetricsAsync),
+    ("heartbeat worker recovers from outage and renewal with fresh, sequential requests", HeartbeatChecks.RecoveryAsync),
+    ("heartbeat worker fails closed when renewal is revoked", HeartbeatChecks.RevocationAsync),
 };
 if (args is ["--list"])
 {
@@ -68,7 +72,7 @@ foreach (var (name, run) in checks)
         Console.Error.WriteLine($"FAIL {name} ({error.GetType().Name}): {error.Message}");
     }
 }
-Console.WriteLine($"Agent enrollment checks: {checks.Length} executed, {checks.Length - failures} passed, {failures} failed, 0 skipped");
+Console.WriteLine($"Agent checks: {checks.Length} executed, {checks.Length - failures} passed, {failures} failed, 0 skipped");
 return failures == 0 ? 0 : 1;
 
 static string GenerateToken() => Convert.ToBase64String(RandomNumberGenerator.GetBytes(32))

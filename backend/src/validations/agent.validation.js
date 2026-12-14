@@ -10,13 +10,15 @@ const agentRegisterSchema = z.object({
 }).strict();
 
 const agentHeartbeatSchema = z.object({
-  cpuUsage: z.number().min(0).max(100),
-  memoryUsage: z.number().min(0).max(100),
-  timestamp: z.coerce.date().refine(
-    (value) => value <= new Date(Date.now() + (5 * 60 * 1000)),
-    'Timestamp cannot be more than five minutes in the future',
-  ),
-}).strict();
+  cpuUsage: z.number().min(0).max(100).nullish(),
+  memoryUsage: z.number().min(0).max(100).nullish(),
+  timestamp: z.string().max(40).pipe(z.iso.datetime({ offset: true })).optional(),
+  streamId: z.uuid().transform((value) => value.toLowerCase()).optional(),
+  sequence: z.number().int().min(1).max(2147483647).optional(),
+}).strict().refine(
+  ({ streamId, sequence }) => (streamId === undefined) === (sequence === undefined),
+  { message: 'streamId and sequence must be supplied together', path: ['sequence'] },
+);
 
 const nullableProcessString = (maximumLength) => z.string()
   .trim()

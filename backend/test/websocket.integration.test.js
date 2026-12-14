@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const { once } = require('node:events');
-const { closeHttp, issueAgentFixture, loopbackServer } = require('./httpFixture');
+const { closeHttp, insertHistoricalEndpoint, issueAgentFixture, loopbackServer } = require('./httpFixture');
 const { after, afterEach, before, test: runTest } = require('node:test');
 const { PrismaClient } = require('@prisma/client');
 const jwt = require('jsonwebtoken');
@@ -97,7 +97,7 @@ before(async () => {
   const historical = new PrismaClient({ datasourceUrl: upgrade });
   try {
     const user = await historical.user.create({ data: { email: 'history@example.test', passwordHash: 'synthetic' } });
-    const device = await historical.endpoint.create({ data: endpoint(user.id, 'historic-device') });
+    const device = await insertHistoricalEndpoint(historical, endpoint(user.id, 'historic-device'));
     const event = await historical.event.create({ data: { endpointId: device.id, eventType: 'PROCESS_STARTED', payload: {} } });
     const alert = await historical.alert.create({ data: { endpointId: device.id, type: 'fixture', title: 'Historic alert', severity: 'LOW' } });
     const enrollment = await historical.enrollmentToken.create({
@@ -115,15 +115,41 @@ before(async () => {
     const linkedRefresh = await historical.refreshToken.create({
       data: { userId: user.id, sessionId: dashboardSession.id, tokenHash: 'fixture-r4-linked', expiresAt: dashboardSession.expiresAt },
     });
+    prismaMigrate('deploy', upgrade, previousMigrationSchema('20261210100000_heartbeat_state'));
+    const legacySeen = new Date('2099-01-01T00:00:00Z');
+    const mappings = await Promise.all([
+      ['ONLINE', legacySeen, user.id, 'UNKNOWN', 'NOT_ISOLATED'],
+      ['OFFLINE', legacySeen, user.id, 'OFFLINE', 'NOT_ISOLATED'],
+      ['ISOLATED', legacySeen, user.id, 'UNKNOWN', 'ISOLATED'],
+      ['OFFLINE', null, user.id, 'UNKNOWN', 'NOT_ISOLATED'],
+      ['ISOLATED', null, null, 'UNKNOWN', 'ISOLATED'],
+    ].map(async ([status, lastSeenAt, ownerId, connectivity, containment]) => {
+      const created = await insertHistoricalEndpoint(historical, {
+        ...endpoint(ownerId, randomUUID()), status, lastSeenAt, cpuUsage: 42,
+      });
+      const select = Object.fromEntries(Object.keys(created).map((field) => [field, true]));
+      return { select, expected: { ...created, connectivity, containment, heartbeatReceivedAt: null } };
+    }));
+    const agentSession = await historical.agentSession.create({
+      data: { endpointId: device.id, ownerId: user.id, expiresAt: new Date(Date.now() + 60_000) },
+    });
     prismaMigrate('deploy', upgrade);
     assert.match(prismaMigrate('status', upgrade), /up to date/i);
     assert.match(prismaMigrate('status', fresh), /up to date/i);
-    for (const [model, record] of [[historical.user, user], [historical.endpoint, device], [historical.event, event],
+    for (const [model, record] of [[historical.user, user], [historical.event, event],
       [historical.alert, alert], [historical.enrollmentToken, enrollment], [historical.refreshToken, { ...refresh, sessionId: null }],
       [historical.dashboardSession, dashboardSession], [historical.refreshToken, linkedRefresh]]) {
       assert.deepEqual(await model.findUnique({ where: { id: record.id } }), record);
     }
-    assert.equal(await historical.agentSession.count(), 0);
+    assert.deepEqual(await historical.endpoint.findUnique({
+      where: { id: device.id }, select: Object.fromEntries(Object.keys(device).map((field) => [field, true])),
+    }), device);
+    assert.deepEqual(await historical.agentSession.findUnique({ where: { id: agentSession.id } }), agentSession);
+    for (const { select, expected } of mappings) {
+      assert.deepEqual(await historical.endpoint.findUnique({
+        where: { id: expected.id }, select: { ...select, connectivity: true, containment: true, heartbeatReceivedAt: true },
+      }), expected);
+    }
   } finally { await historical.$disconnect(); }
 
   Object.assign(process.env, {
@@ -252,9 +278,17 @@ test('real publications are post-commit, owner-scoped, and minimal across users 
     await createAlert(alert(foreign.id));
     await createAlert(alert(legacy.id));
     require('../src/websocket/publications').publish('unsupported', owned.id);
-    await database.endpoint.update({ where: { id: foreign.id }, data: { lastSeenAt: new Date(0), status: 'ONLINE' } });
+    await database.endpoint.update({
+      where: { id: foreign.id },
+      data: { heartbeatReceivedAt: new Date(0), connectivity: 'ONLINE', containment: 'ISOLATED' },
+    });
     await waitFor(() => [sa, sa2].every((socket) => inbox(socket).length >= 3) && inbox(sb).length >= 2);
+    await Promise.all(Array.from({ length: 3 }, () =>
+      require('../src/services/endpointStatus.service').markInactiveEndpointsOffline(900)));
     await delay(120);
+    const offline = await database.endpoint.findUnique({ where: { id: foreign.id } });
+    assert.equal(offline.connectivity, 'OFFLINE');
+    assert.equal(offline.containment, 'ISOLATED');
     for (const socket of [sa, sa2]) {
       assert.deepEqual(inbox(socket).map(({ type, endpointId }) => [type, endpointId]).sort(), [
         ['alert.created', owned.id], ['endpoint.registered', registered.id], ['heartbeat.update', owned.id],
