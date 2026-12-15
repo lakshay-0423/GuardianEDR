@@ -17,7 +17,7 @@ const formatTimestamp = (timestamp) => new Intl.DateTimeFormat(undefined, {
 }).format(new Date(timestamp));
 
 const formatParentProcess = (process) => {
-  if (!process.parentName && !process.parentId) {
+  if (!process?.parentName && !process?.parentId) {
     return 'Unavailable';
   }
 
@@ -176,16 +176,16 @@ const EventLogsPage = () => {
                   <tbody>
                     {events.map((event) => (
                       <tr key={event.id}>
-                        <td>{formatTimestamp(event.timestamp)}</td>
+                        <td>{formatTimestamp(event.occurredAt ?? event.timestamp)}</td>
                         <td>{event.endpoint.hostname}</td>
                         <td><span className="event-type">{eventTypeLabels[event.eventType] ?? event.eventType}</span></td>
                         <td>
-                          <strong>{event.process.name ?? 'Unavailable'}</strong>
-                          <span>PID {event.process.id ?? 'Unavailable'}</span>
+                          <strong>{event.process?.name ?? 'Unavailable'}</strong>
+                          <span>PID {event.process?.id ?? 'Unavailable'}</span>
                         </td>
                         <td>{formatParentProcess(event.process)}</td>
-                        <td className="event-log-table__path">{event.process.executablePath ?? 'Unavailable'}</td>
-                        <td>{event.process.username ?? 'Unavailable'}</td>
+                        <td className="event-log-table__path">{event.process?.executablePath ?? 'Unavailable'}</td>
+                        <td>{event.process?.username ?? 'Unavailable'}</td>
                       </tr>
                     ))}
                   </tbody>

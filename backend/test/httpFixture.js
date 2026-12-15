@@ -44,4 +44,8 @@ const insertHistoricalEndpoint = async (db, {
   return row;
 };
 
-module.exports = { closeHttp, configureFixture, insertHistoricalEndpoint, issueAgentFixture, loopbackServer };
+const historicalEventFields = {
+  id: true, endpointId: true, eventType: true, payload: true, occurredAt: true, createdAt: true,
+};
+
+module.exports = { closeHttp, configureFixture, historicalEventFields, insertHistoricalEndpoint, issueAgentFixture, loopbackServer };

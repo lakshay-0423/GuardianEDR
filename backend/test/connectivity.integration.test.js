@@ -250,11 +250,20 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 3400
       assert.match(startEvent.payload.processName, new RegExp(`^${marker}(?:\\.exe)?$`, 'i'));
       if (startEvent.payload.parentProcessId !== null) assert.equal(startEvent.payload.parentProcessId, process.pid);
       assert.ok(startEvent.occurredAt <= new Date());
+      assert.equal(startEvent.category, 'PROCESS');
+      assert.equal(startEvent.schemaVersion, 1);
+      assert.match(startEvent.producerEventId, /^[0-9a-f-]{36}$/);
+      assert.ok(['windows.wmi', 'windows.process_snapshot'].includes(startEvent.source));
       child.stdin.end('\r\n');
       assert.equal((await exited)[0], 0);
-      await wait('fixture process termination persisted', () => find('PROCESS_TERMINATED'));
+      const endEvent = await wait('fixture process termination persisted', () => find('PROCESS_TERMINATED'));
+      assert.notEqual(endEvent.producerEventId, startEvent.producerEventId);
+      assert.equal(endEvent.source, startEvent.source);
       assert.equal(await prisma.event.count(), 2);
       await owner.page.getByRole('link', { name: /Event logs/ }).click();
+      await owner.page.getByRole('combobox').filter({
+        has: owner.page.getByRole('option', { name: 'All endpoints', exact: true }),
+      }).selectOption(endpoint.id);
       for (const eventType of ['PROCESS_STARTED', 'PROCESS_TERMINATED']) {
         await owner.page.getByLabel('Event type').selectOption(eventType);
         await owner.page.getByText(new RegExp(marker, 'i')).first().waitFor();

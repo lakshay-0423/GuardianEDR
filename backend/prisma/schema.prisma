@@ -151,11 +151,16 @@ model Event {
   payload    Json
   occurredAt DateTime @default(now()) @db.Timestamptz(3)
   createdAt  DateTime @default(now()) @db.Timestamptz(3)
+  producerEventId String? @db.Uuid
+  schemaVersion Int?
+  category String? @db.VarChar(32)
+  source String? @db.VarChar(64)
   endpoint   Endpoint @relation(fields: [endpointId], references: [id], onDelete: Cascade)
   alerts     Alert[]
 
   @@index([endpointId, occurredAt])
   @@index([eventType, occurredAt])
+  @@unique([endpointId, producerEventId])
 }
 
 model RefreshToken {

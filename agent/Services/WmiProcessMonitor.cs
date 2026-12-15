@@ -202,7 +202,7 @@ public sealed class WmiProcessMonitor(
             cache.TryRemove(new KeyValuePair<int, ProcessTelemetryEvent>(processId, started)))
         {
             diagnostic = diagnostic with { Disposition = StopDisposition.PublishedWithCache };
-            return started with { EventType = ProcessEventType.Terminated, Timestamp = DateTimeOffset.UtcNow };
+            return started with { EventType = ProcessEventType.Terminated, Timestamp = DateTimeOffset.UtcNow, ProducerEventId = Guid.NewGuid() };
         }
 
         if (truncated || (!hasName && filter is not null))
@@ -338,7 +338,10 @@ public sealed class WmiProcessMonitor(
 
                 foreach (var process in currentProcesses.Where(process => !_fallbackProcesses.ContainsKey(process.Key)))
                 {
-                    var processEvent = BuildProcessEvent(ProcessEventType.Started, process.Key, process.Value);
+                    var processEvent = BuildProcessEvent(ProcessEventType.Started, process.Key, process.Value) with
+                    {
+                        Source = ProcessTelemetrySource.Snapshot,
+                    };
                     _fallbackProcesses[process.Key] = new FallbackProcessState(processEvent, ReportTermination: true);
                     Publish(processEvent);
                 }
@@ -353,6 +356,7 @@ public sealed class WmiProcessMonitor(
                         {
                             EventType = ProcessEventType.Terminated,
                             Timestamp = DateTimeOffset.UtcNow,
+                            ProducerEventId = Guid.NewGuid(),
                         });
                     }
                 }

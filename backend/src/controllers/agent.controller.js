@@ -1,5 +1,6 @@
 const agentService = require('../services/agent.service');
 const enrollmentService = require('../services/enrollment.service');
+const telemetryService = require('../services/telemetry.service');
 const logger = require('../config/logger');
 const asyncHandler = require('../utils/asyncHandler');
 const { publish } = require('../websocket/publications');
@@ -34,12 +35,12 @@ const openHeartbeatStream = asyncHandler(async (req, res) => {
 });
 
 const ingestEvent = asyncHandler(async (req, res) => {
-  const event = await agentService.ingestEvent(req.agent, req.body);
+  const result = await telemetryService.ingestEvent(req.agent, req.body);
 
-  res.status(201).json({
+  res.status(result.duplicate ? 200 : 201).json({
     success: true,
     message: 'Agent event received successfully',
-    data: { event },
+    data: result,
   });
 });
 

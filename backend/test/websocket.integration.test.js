@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const { once } = require('node:events');
-const { closeHttp, insertHistoricalEndpoint, issueAgentFixture, loopbackServer } = require('./httpFixture');
+const { closeHttp, historicalEventFields, insertHistoricalEndpoint, issueAgentFixture, loopbackServer } = require('./httpFixture');
 const { after, afterEach, before, test: runTest } = require('node:test');
 const { PrismaClient } = require('@prisma/client');
 const jwt = require('jsonwebtoken');
@@ -98,7 +98,9 @@ before(async () => {
   try {
     const user = await historical.user.create({ data: { email: 'history@example.test', passwordHash: 'synthetic' } });
     const device = await insertHistoricalEndpoint(historical, endpoint(user.id, 'historic-device'));
-    const event = await historical.event.create({ data: { endpointId: device.id, eventType: 'PROCESS_STARTED', payload: {} } });
+    const event = await historical.event.create({
+      data: { endpointId: device.id, eventType: 'PROCESS_STARTED', payload: {} }, select: historicalEventFields,
+    });
     const alert = await historical.alert.create({ data: { endpointId: device.id, type: 'fixture', title: 'Historic alert', severity: 'LOW' } });
     const enrollment = await historical.enrollmentToken.create({
       data: { ownerId: user.id, tokenHash: 'fixture-enrollment-digest', expiresAt: new Date() },
@@ -136,7 +138,8 @@ before(async () => {
     prismaMigrate('deploy', upgrade);
     assert.match(prismaMigrate('status', upgrade), /up to date/i);
     assert.match(prismaMigrate('status', fresh), /up to date/i);
-    for (const [model, record] of [[historical.user, user], [historical.event, event],
+    for (const [model, record] of [[historical.user, user],
+      [historical.event, { ...event, producerEventId: null, schemaVersion: null, category: null, source: null }],
       [historical.alert, alert], [historical.enrollmentToken, enrollment], [historical.refreshToken, { ...refresh, sessionId: null }],
       [historical.dashboardSession, dashboardSession], [historical.refreshToken, linkedRefresh]]) {
       assert.deepEqual(await model.findUnique({ where: { id: record.id } }), record);

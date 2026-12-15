@@ -43,10 +43,4 @@ const recordHeartbeat = (identity, { cpuUsage, memoryUsage, streamId, sequence }
     };
   });
 
-const ingestEvent = (identity, { eventType, payload, timestamp }) =>
-  authorizedOperation(identity, (db, endpointId) => db.event.create({
-    data: { endpointId, eventType, occurredAt: timestamp, payload },
-    select: { endpointId: true, eventType: true, id: true, occurredAt: true, payload: true },
-  }));
-
-module.exports = { ingestEvent, openHeartbeatStream, recordHeartbeat };
+module.exports = { openHeartbeatStream, recordHeartbeat };

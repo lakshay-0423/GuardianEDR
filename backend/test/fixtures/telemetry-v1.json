@@ -1,0 +1,34 @@
+{
+  "process": {
+    "eventId": "cec3fa60-17bb-4b10-81c1-57fd3de835f1",
+    "schemaVersion": 1,
+    "category": "PROCESS",
+    "eventType": "PROCESS_STARTED",
+    "source": "windows.process_snapshot",
+    "occurredAt": "2025-01-02T03:04:05.123Z",
+    "payload": {
+      "processId": 42,
+      "processName": "fixture.exe",
+      "executablePath": null,
+      "parentProcessId": 12,
+      "parentProcessName": null,
+      "commandLine": "fixture.exe --synthetic",
+      "username": null
+    }
+  },
+  "file": {
+    "eventId": "a10ddfa8-a344-4975-9cf9-47986366bc60",
+    "schemaVersion": 1,
+    "category": "FILE",
+    "eventType": "FILE_RENAMED",
+    "source": "windows.filesystemwatcher",
+    "occurredAt": "2025-01-02T03:04:05.123Z",
+    "payload": {
+      "path": "C:/fixture/new.txt",
+      "fileName": "new.txt",
+      "extension": ".txt",
+      "fileSizeBytes": 20,
+      "previousPath": "C:/fixture/old.txt"
+    }
+  }
+}

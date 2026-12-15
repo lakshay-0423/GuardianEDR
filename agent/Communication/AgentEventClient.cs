@@ -18,17 +18,7 @@ public sealed class AgentEventClient(HttpClient httpClient) : IAgentEventClient
         {
             using var request = new HttpRequestMessage(HttpMethod.Post, EventIngestionPath)
             {
-                Content = JsonContent.Create(new AgentProcessEventRequest(
-                    ToEventType(processEvent.EventType),
-                    processEvent.Timestamp,
-                    new ProcessEventPayload(
-                        processEvent.ProcessId,
-                        processEvent.ProcessName,
-                        processEvent.ExecutablePath,
-                        processEvent.ParentProcessId,
-                        processEvent.ParentProcessName,
-                        processEvent.CommandLine,
-                        processEvent.Username))),
+                Content = JsonContent.Create(TelemetryMapping.FromProcess(processEvent)),
             };
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", credentials.AgentToken);
 
@@ -45,7 +35,7 @@ public sealed class AgentEventClient(HttpClient httpClient) : IAgentEventClient
                 return AgentEventTransmissionResult.Failed(AgentEventTransmissionFailure.AuthenticationRejected);
             }
 
-            if (response.StatusCode == HttpStatusCode.BadRequest)
+            if (response.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.Conflict)
             {
                 return AgentEventTransmissionResult.Failed(AgentEventTransmissionFailure.InvalidPayload);
             }
@@ -64,10 +54,4 @@ public sealed class AgentEventClient(HttpClient httpClient) : IAgentEventClient
         }
     }
 
-    private static string ToEventType(ProcessEventType eventType) => eventType switch
-    {
-        ProcessEventType.Started => "PROCESS_STARTED",
-        ProcessEventType.Terminated => "PROCESS_TERMINATED",
-        _ => throw new ArgumentOutOfRangeException(nameof(eventType), eventType, "Unsupported process event type."),
-    };
 }

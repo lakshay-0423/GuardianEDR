@@ -2,26 +2,7 @@ const prisma = require('../config/prisma');
 const { Prisma } = require('@prisma/client');
 const { getDashboardEndpointFilter } = require('./endpointAccess.service');
 
-const toProcessDetails = (payload) => ({
-  commandLine: typeof payload?.commandLine === 'string' ? payload.commandLine : null,
-  executablePath: typeof payload?.executablePath === 'string' ? payload.executablePath : null,
-  id: typeof payload?.processId === 'number' ? payload.processId : null,
-  name: typeof payload?.processName === 'string' ? payload.processName : null,
-  parentId: typeof payload?.parentProcessId === 'number' ? payload.parentProcessId : null,
-  parentName: typeof payload?.parentProcessName === 'string' ? payload.parentProcessName : null,
-  username: typeof payload?.username === 'string' ? payload.username : null,
-});
-
-const toEventLog = (event) => ({
-  endpoint: {
-    hostname: event.endpoint.hostname,
-    id: event.endpoint.id,
-  },
-  eventType: event.eventType,
-  id: event.id,
-  process: toProcessDetails(event.payload),
-  timestamp: event.occurredAt,
-});
+const { eventFields, projectEvent } = require('./eventProjection');
 
 const listEventLogs = async (userId, {
   endpointId,
@@ -47,10 +28,7 @@ const listEventLogs = async (userId, {
             id: true,
           },
         },
-        eventType: true,
-        id: true,
-        occurredAt: true,
-        payload: true,
+        ...eventFields,
       },
       orderBy: [
         { occurredAt: 'desc' },
@@ -62,7 +40,7 @@ const listEventLogs = async (userId, {
   ], { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
 
   return {
-    events: events.map(toEventLog),
+    events: events.map(projectEvent),
     pagination: {
       limit,
       page,

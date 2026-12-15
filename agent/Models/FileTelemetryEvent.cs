@@ -7,4 +7,7 @@ public sealed record FileTelemetryEvent(
     string Extension,
     DateTimeOffset Timestamp,
     long? FileSizeBytes,
-    string? PreviousPath);
+    string? PreviousPath)
+{
+    public Guid ProducerEventId { get; } = Guid.NewGuid();
+}

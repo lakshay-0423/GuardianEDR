@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const { once } = require('node:events');
-const { closeHttp, insertHistoricalEndpoint, issueAgentFixture, loopbackServer } = require('./httpFixture');
+const { closeHttp, historicalEventFields, insertHistoricalEndpoint, issueAgentFixture, loopbackServer } = require('./httpFixture');
 const { after, before, test } = require('node:test');
 const { PrismaClient } = require('@prisma/client');
 const jwt = require('jsonwebtoken');
@@ -93,6 +93,7 @@ before(async () => {
   const ownedEndpoint = await insertHistoricalEndpoint(upgrade, asEndpoint(inventory(), owner.id));
   const savedEvent = await upgrade.event.create({
     data: { endpointId: endpoint.id, eventType: 'PROCESS_STARTED', payload: { processId: 1 } },
+    select: historicalEventFields,
   });
   const alert = await upgrade.alert.create({
     data: { endpointId: endpoint.id, sourceEventId: savedEvent.id, type: 'fixture', title: 'Fixture', severity: 'LOW' },
@@ -141,7 +142,8 @@ after(async () => {
 test('populated upgrade preserves both endpoint identities and related historical records', async () => {
   for (const [model, original] of [
     [upgrade.user, legacy.owner], [upgrade.endpoint, legacy.endpoint], [upgrade.endpoint, legacy.ownedEndpoint],
-    [upgrade.event, legacy.savedEvent], [upgrade.alert, legacy.alert], [upgrade.refreshToken, legacy.refresh],
+    [upgrade.event, { ...legacy.savedEvent, producerEventId: null, schemaVersion: null, category: null, source: null }],
+    [upgrade.alert, legacy.alert], [upgrade.refreshToken, legacy.refresh],
   ]) {
     const select = model === upgrade.endpoint ? historicalEndpointFields : undefined;
     assert.deepEqual(await model.findUniqueOrThrow({ where: { id: original.id }, select }), original);
@@ -460,6 +462,52 @@ const postHeartbeat = (bearer, json, raw) => request('/api/agent/heartbeat', { m
 const openStream = (bearer) => request('/api/agent/heartbeat/stream', { method: 'POST', bearer, json: {} });
 const newAgent = async () => (await enroll((await issue(userA)).token, inventory())).body.data;
 const readEndpoint = (id) => prisma.endpoint.findUniqueOrThrow({ where: { id } });
+
+test('normalized ingestion is immutable and idempotent per authenticated endpoint', async () => {
+  const sample = require('./fixtures/telemetry-v1.json').process;
+  const agent = await newAgent();
+  const second = (await enroll((await issue(userB)).token, inventory())).body.data;
+  const send = (credential, json) => request('/api/agent/events', {
+    method: 'POST', bearer: credential.agentToken, json,
+  });
+  const first = await send(agent, sample);
+  assert.equal(first.status, 201);
+  assert.equal(first.body.data.duplicate, false);
+  const original = first.body.data.event;
+  assert.equal(original.endpointId, agent.endpointId);
+  assert.equal(original.producerEventId, sample.eventId);
+  assert.equal(original.occurredAt, sample.occurredAt);
+  assert.ok(Date.now() - Date.parse(original.ingestedAt) < 30_000);
+  const reversed = { ...sample, payload: Object.fromEntries(Object.entries(sample.payload).reverse()) };
+  const replay = await send(agent, reversed);
+  assert.equal(replay.status, 200);
+  assert.deepEqual(replay.body.data, { event: original, duplicate: true });
+  const conflict = await send(agent, { ...sample, payload: { ...sample.payload, processId: 99 } });
+  assert.equal(conflict.status, 409);
+  assert.equal((await send(agent, require('./fixtures/telemetry-v1.json').file)).status, 400);
+  assert.deepEqual((await prisma.event.findUniqueOrThrow({ where: { id: original.id } })).payload, sample.payload);
+  assert.equal(await prisma.event.count({ where: { endpointId: agent.endpointId, producerEventId: sample.eventId } }), 1);
+
+  const concurrent = { ...sample, eventId: randomUUID() };
+  const responses = await Promise.all(Array.from({ length: 6 }, () => send(agent, concurrent)));
+  assert.deepEqual(responses.map(({ status }) => status).sort(), [200, 200, 200, 200, 200, 201]);
+  assert.equal(new Set(responses.map(({ body }) => body.data.event.id)).size, 1);
+  assert.equal(await prisma.event.count({ where: { endpointId: agent.endpointId, producerEventId: concurrent.eventId } }), 1);
+
+  const independent = await send(second, { ...sample, payload: { ...sample.payload, processId: 100 } });
+  assert.equal(independent.status, 201);
+  assert.notEqual(independent.body.data.event.id, original.id);
+  assert.equal(await prisma.event.count({ where: { producerEventId: sample.eventId } }), 2);
+  const own = await request(`/api/events?endpointId=${agent.endpointId}`, { bearer: userA.bearer });
+  const listed = own.body.data.events.find(({ id }) => id === original.id);
+  assert.equal(listed.process.id, 42);
+  assert.equal(listed.ingestedAt, original.ingestedAt);
+  assert.equal(listed.source, sample.source);
+  assert.deepEqual((await request(`/api/events?endpointId=${agent.endpointId}`, { bearer: userB.bearer })).body.data.events, []);
+  assert.equal((await request(`/api/endpoints/${agent.endpointId}/events`, { bearer: userB.bearer })).status, 404);
+  assert.equal((await manage(userA, agent.endpointId, 'revoke')).status, 200);
+  assert.equal((await send(agent, sample)).status, 401);
+});
 
 test('heartbeat authenticates only current R5 agent sessions and validates the strict contract', async () => {
   const agent = await newAgent();

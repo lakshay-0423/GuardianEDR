@@ -1,0 +1,123 @@
+const { z } = require('zod');
+const { isIP } = require('node:net');
+
+const boundedText = (length) => z.string().max(length).refine((value) => !value.includes('\0'), 'NUL characters are unsupported');
+const nullableText = (length) => boundedText(length).nullable();
+const pid = z.number().int().min(1).max(2147483647);
+const processPayload = (text, identifier) => z.object({
+  processId: identifier,
+  processName: text(255),
+  executablePath: text(32767),
+  parentProcessId: identifier.nullable(),
+  parentProcessName: text(255),
+  commandLine: text(32767),
+  username: text(255),
+}).strict();
+
+const fileFields = {
+  path: z.string().min(1).pipe(boundedText(32767)),
+  fileName: z.string().min(1).pipe(boundedText(255)),
+  extension: boundedText(255),
+  fileSizeBytes: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).nullable(),
+};
+const filePayload = z.object({ ...fileFields, previousPath: z.null() }).strict();
+const fileRename = z.object({ ...fileFields, previousPath: fileFields.path }).strict();
+const address = z.string().max(45).refine((value) => isIP(value) !== 0, 'Expected IP address');
+const port = z.number().int().min(0).max(65535);
+const networkPayload = z.object({
+  localAddress: address,
+  localPort: port,
+  remoteAddress: address.nullable(),
+  remotePort: port.nullable(),
+  protocol: z.enum(['TCP', 'UDP']),
+  direction: z.enum(['INBOUND', 'OUTBOUND']).nullable(),
+  processId: pid.nullable(),
+}).strict();
+const securityPayload = z.object({
+  channel: z.literal('Security'),
+  provider: z.string().min(1).pipe(boundedText(255)),
+  eventId: z.number().int().min(0).max(4294967295),
+  recordId: z.string().regex(/^(0|[1-9][0-9]{0,19})$/).pipe(
+    z.string().refine((value) => BigInt(value) <= 18446744073709551615n),
+  ).nullable(),
+  computerName: nullableText(255),
+}).strict();
+
+const processTypes = ['PROCESS_STARTED', 'PROCESS_TERMINATED'];
+const registry = new Map([[1, new Map([
+  ['PROCESS', {
+    enabled: true,
+    sources: ['windows.wmi', 'windows.process_snapshot'],
+    types: new Map(processTypes.map((type) => [type, processPayload(nullableText, pid)])),
+  }],
+  ['FILE', {
+    enabled: false, sources: ['windows.filesystemwatcher'],
+    types: new Map([
+      ['FILE_CREATED', filePayload], ['FILE_MODIFIED', filePayload],
+      ['FILE_DELETED', filePayload], ['FILE_RENAMED', fileRename],
+    ]),
+  }],
+  ['NETWORK', {
+    enabled: false, sources: ['windows.network'],
+    types: new Map([['NETWORK_CONNECTION_OBSERVED', networkPayload]]),
+  }],
+  ['WINDOWS_SECURITY', {
+    enabled: false, sources: ['windows.eventlog.security'],
+    types: new Map([['SECURITY_EVENT_OBSERVED', securityPayload]]),
+  }],
+])]]);
+
+const withinFutureLimit = (value) => +value <= Date.now() + 300000;
+const occurrence = z.string().max(24).pipe(z.iso.datetime())
+  .refine((value) => /T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/.test(value), 'Expected UTC seconds with up to three fractional digits')
+  .transform((value) => new Date(value))
+  .refine(withinFutureLimit, 'Occurrence exceeds the five-minute future tolerance');
+const envelope = z.object({
+  eventId: z.uuid().transform((value) => value.toLowerCase()),
+  schemaVersion: z.number().int(),
+  category: z.string().min(1).max(32),
+  eventType: z.string().min(1).max(100),
+  source: z.string().min(1).max(64),
+  occurredAt: occurrence,
+  payload: z.unknown(),
+}).strict();
+const legacy = z.object({
+  eventType: z.enum(processTypes),
+  timestamp: z.string().max(40).pipe(z.iso.datetime({ offset: true }))
+    .transform((value) => new Date(value)).refine(withinFutureLimit),
+  payload: processPayload((length) => z.string().trim().pipe(boundedText(length)).nullable(),
+    z.number().int().positive()),
+}).strict();
+
+const normalizedSchema = (production) => envelope.transform((input, context) => {
+  const version = registry.get(input.schemaVersion);
+  const family = version?.get(input.category);
+  const schema = family?.types.get(input.eventType);
+  const issue = (field, message) => {
+    context.addIssue({ code: 'custom', path: [field], message });
+    return z.NEVER;
+  };
+  if (!version) return issue('schemaVersion', 'Unsupported schema version');
+  if (!family) return issue('category', 'Unsupported telemetry category');
+  if (!schema) return issue('eventType', 'Event type is unsupported for this category');
+  if (!family.sources.includes(input.source)) return issue('source', 'Unsupported source for this category');
+  if (production && !family.enabled) return issue('category', 'Ingestion is disabled for this category');
+  const result = schema.safeParse(input.payload);
+  if (!result.success) return issue('payload', 'Invalid telemetry payload for this event type');
+  return { ...input, payload: result.data };
+});
+
+const productionSchema = normalizedSchema(true);
+const agentTelemetrySchema = z.unknown().transform((input, context) => {
+  const versioned = input && typeof input === 'object'
+    && ['schemaVersion', 'eventId', 'category', 'source', 'occurredAt'].some((key) => Object.hasOwn(input, key));
+  const result = (versioned ? productionSchema : legacy).safeParse(input);
+  if (result.success) return result.data;
+  for (const issue of result.error.issues) {
+    context.addIssue({ code: 'custom', path: issue.path,
+      message: issue.code === 'custom' ? issue.message : 'Invalid telemetry field' });
+  }
+  return z.NEVER;
+});
+
+module.exports = { agentTelemetrySchema, normalizedSchema, processTypes };

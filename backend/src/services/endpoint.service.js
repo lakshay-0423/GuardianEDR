@@ -2,6 +2,7 @@ const prisma = require('../config/prisma');
 const HttpError = require('../utils/httpError');
 const { getDashboardEndpointFilter } = require('./endpointAccess.service');
 const { heartbeatFields, projectEndpointState } = require('./endpointProjection');
+const { eventFields, projectEvent } = require('./eventProjection');
 
 const endpointFields = {
   id: true,
@@ -40,14 +41,7 @@ const listEndpointEvents = async (userId, endpointId, limit) => {
     select: {
       events: {
         where: { endpoint: { is: endpointFilter } },
-        select: {
-          createdAt: true,
-          endpointId: true,
-          eventType: true,
-          id: true,
-          occurredAt: true,
-          payload: true,
-        },
+        select: eventFields,
         orderBy: [{ occurredAt: 'desc' }, { id: 'desc' }],
         take: limit,
       },
@@ -58,7 +52,7 @@ const listEndpointEvents = async (userId, endpointId, limit) => {
     throw new HttpError(404, 'Endpoint not found');
   }
 
-  return endpoint.events;
+  return endpoint.events.map(projectEvent);
 };
 
 module.exports = {

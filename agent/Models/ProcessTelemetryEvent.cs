@@ -9,4 +9,14 @@ public sealed record ProcessTelemetryEvent(
     string? ParentProcessName,
     string? CommandLine,
     string? Username,
-    DateTimeOffset Timestamp);
+    DateTimeOffset Timestamp)
+{
+    public Guid ProducerEventId { get; init; } = Guid.NewGuid();
+    public ProcessTelemetrySource Source { get; init; } = ProcessTelemetrySource.Wmi;
+}
+
+public enum ProcessTelemetrySource
+{
+    Wmi,
+    Snapshot,
+}

@@ -7,5 +7,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../agent/Guardian.Agent.csproj" />
+    <None Include="../backend/test/fixtures/telemetry-v1.json" Link="telemetry-v1.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>
