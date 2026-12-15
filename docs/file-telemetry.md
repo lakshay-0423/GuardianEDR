@@ -18,7 +18,11 @@ The watcher excludes the configured agent credential directory and its descendan
 
 ## Reads and verification
 
-Both existing authenticated ingestion routes accept FILE and PROCESS. NETWORK and WINDOWS_SECURITY remain disabled. Use `GET /api/events?category=FILE` or `GET /api/endpoints/:id/events` to read file payloads as the endpoint owner. The process log page requests `category=PROCESS` so file activity is excluded before pagination. Prompt 22 owns the dedicated file dashboard.
+Both existing authenticated ingestion routes accept FILE and PROCESS. NETWORK and WINDOWS_SECURITY remain disabled. Use `GET /api/events?category=FILE` or `GET /api/endpoints/:id/events` to read file payloads as the endpoint owner. The process log page requests `category=PROCESS` so file activity is excluded before pagination.
+
+Open **File events** at `/events/files` from the sidebar. The view shares the event log route implementation and filters by endpoint, operation, and occurrence time. The local-time controls convert bounds to UTC. The API uses inclusive `from` and exclusive `to`, ordered by occurrence time descending with event ID descending as the tie-breaker. Late arrivals sort by their occurrence time. The table shows local occurrence time with the timezone named in the header. Details include both UTC timestamps, endpoint, source, schema metadata, producer and database IDs, and the file metadata.
+
+**Refresh** performs one authorized REST request and leaves filters in place. The page cancels superseded requests and reuses the session-aware API client. Both count and results use the same owner and filter predicates. The view shows 25 records per page. The API accepts up to 100 per page and caps the page number at 10,000. Offset pagination becomes more expensive at depth and pages can shift as records arrive.
 
 Run `node scripts/verify.cjs all` with the disposable fixture setup in [the R7 runbook](end-to-end-verification.md). The dedicated collector scenario watches a synthetic root containing the agent's internal state subtree. During a transport interruption it writes, appends to, renames, and deletes a benign text file, then restarts the actual agent before restoring delivery. The scenario checks stable queued IDs, lost-ack replay, mixed categories, path metadata, zero final active spool records, and owner isolation. Run it through `node scripts/verify.cjs collectors` with the native verification step handled according to [the collector runbook](telemetry-collectors.md).
 
@@ -27,3 +31,5 @@ FileSystemWatcher may emit multiple callbacks for one logical operation. Dedupli
 ## Observed verification
 
 The Windows run captured all four file operation types. The outage spool held seven records totaling 4,698 protected bytes, including two process events and five file observations. Each file operation reached durable acceptance within 213–217 ms of the corresponding polling wait. A mixed batch committed and survived a lost response and another agent restart. Duplicate acknowledgment drained the spool in 609 ms from the start of the final wait. The owner read the file rows from both APIs, the other account saw none, and the process page retained four process rows. No internal-storage event reached PostgreSQL, and the active spool stayed empty after the drain. The small workload snapshot measured 68.2 MB working set, 21.2 MB private memory, and 1.375 cumulative CPU seconds for the agent process.
+
+The dedicated Chromium scenario uses those actual collector events for operation labels, rename paths, details, and cross-account reads. Its additional synthetic database rows exercise pagination and markup-like file names.

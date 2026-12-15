@@ -31,7 +31,7 @@ const App = () => {
       navigate('/login', true);
     }
 
-    if (isAuthenticated && path !== '/' && path !== '/events') {
+    if (isAuthenticated && !['/', '/events', '/events/files'].includes(path)) {
       navigate('/', true);
     }
   }, [isAuthenticated, isReady, navigate, path]);
@@ -44,7 +44,10 @@ const App = () => {
     return <LoginPage onAuthenticated={() => navigate('/', true)} />;
   }
 
-  return path === '/events' ? <EventLogsPage key={user.id} /> : <DashboardPage key={user.id} />;
+  if (path === '/events' || path === '/events/files') {
+    return <EventLogsPage key={`${user.id}:${path}`} category={path === '/events/files' ? 'FILE' : 'PROCESS'} />;
+  }
+  return <DashboardPage key={user.id} />;
 };
 
 export default App;

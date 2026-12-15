@@ -24,7 +24,7 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
   const credentialFile = path.join(agentStorage, 'agent-credentials.dat');
   const frontend = express();
   frontend.use(express.static(path.resolve(__dirname, '../../frontend/dist')));
-  frontend.get(['/login', '/events'], (_, res) => res.sendFile(path.resolve(__dirname, '../../frontend/dist/index.html')));
+  frontend.get(['/login', '/events', '/events/files'], (_, res) => res.sendFile(path.resolve(__dirname, '../../frontend/dist/index.html')));
   let app, browser, prisma, ws, server, agent, latestAgentBearer;
   let unavailable = false;
   let loseNextBatch = false;
@@ -159,7 +159,7 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
     await page.getByRole('button', { name: 'Sign in' }).click();
     await page.getByText('Realtime connected', { exact: true }).waitFor();
     await page.getByText('No endpoints yet', { exact: true }).waitFor();
-    return { id: account.id, bearer: tokens.accessToken, page, messages, urls };
+    return { id: account.id, bearer: tokens.accessToken, page, messages, urls, fixtureLogin: body };
   };
   const [owner, foreign] = await Promise.all([user(), user()]);
   const enrollment = await call('/api/enrollment-tokens', { bearer: owner.bearer, body: {}, status: 201 });
@@ -402,9 +402,67 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
     assert.deepEqual(await records(), []);
     assert.equal(await prisma.event.count(), recovered.length);
     assert.equal((await call('/api/events', { bearer: foreign.bearer })).events.length, 0);
+
+    await owner.page.getByRole('link', { name: 'File events' }).click();
+    await owner.page.getByText(`${files.length} events`, { exact: true }).waitFor();
+    await owner.page.route('**/api/events?category=FILE**', (route) =>
+      route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ message: 'Fixture temporarily unavailable' }) }),
+    { times: 1 });
+    await owner.page.getByRole('button', { name: 'Refresh' }).click();
+    await owner.page.getByRole('alert').getByText(/Unable to load event logs/).waitFor();
+    await owner.page.getByRole('button', { name: 'Try again' }).click();
+    await owner.page.getByText(`${files.length} events`, { exact: true }).waitFor();
+    const table = owner.page.getByRole('table');
+    for (const label of ['Created', 'Modified', 'Deleted', 'Renamed'])
+      await table.getByText(label, { exact: true }).first().waitFor();
+    await owner.page.getByRole('combobox').filter({
+      has: owner.page.getByRole('option', { name: 'All endpoints', exact: true }),
+    }).selectOption(endpoint.id);
+    await owner.page.getByLabel('Event type').selectOption('FILE_RENAMED');
+    const renamedRow = table.getByRole('row').filter({ hasText: `Previous path ${createdPath}` });
+    await renamedRow.getByText(`New path ${renamedPath}`, { exact: true }).waitFor();
+    await renamedRow.getByText('Details', { exact: true }).click();
+    await renamedRow.getByText('Ingested (UTC)', { exact: true }).waitFor();
+    const renameRecord = files.find(({ eventType }) => eventType === 'FILE_RENAMED');
+    await renamedRow.getByText(renameRecord.producerEventId, { exact: true }).waitFor();
+    await owner.page.getByLabel('Event type').selectOption('FILE_DELETED');
+    await table.getByText('Unavailable', { exact: true }).first().waitFor();
+    await owner.page.getByLabel('Event type').selectOption('');
+    await owner.page.getByLabel(/^From /).fill('2099-01-01T00:00');
+    await owner.page.getByText('No matching events', { exact: true }).waitFor();
+    await owner.page.getByLabel(/^Before /).fill('2098-01-01T00:00');
+    await owner.page.getByRole('alert').getByText(/end after the start/i).waitFor();
+    await owner.page.getByLabel(/^Before /).fill('');
+    await owner.page.getByLabel(/^From /).fill('');
+    await owner.page.getByText(`${files.length} events`, { exact: true }).waitFor();
+    const markup = '<em data-file-fixture>fixture</em>';
+    await prisma.event.createMany({ data: Array.from({ length: 25 }, () => ({
+      endpointId: endpoint.id, category: 'FILE', schemaVersion: 1, producerEventId: randomUUID(),
+      eventType: 'FILE_CREATED', source: 'windows.filesystemwatcher',
+      payload: { path: `C:/fixture/${markup}`, fileName: markup, extension: '', fileSizeBytes: 0, previousPath: null },
+    })) });
+    await owner.page.getByRole('button', { name: 'Refresh' }).click();
+    await owner.page.getByText(`${files.length + 25} events`, { exact: true }).waitFor();
+    await table.getByText(markup, { exact: true }).first().waitFor();
+    await table.getByText('0 bytes', { exact: true }).first().waitFor();
+    assert.equal(await owner.page.locator('[data-file-fixture]').count(), 0);
+    await owner.page.getByRole('button', { name: 'Next' }).click();
+    await owner.page.getByText('Page 2 of 2', { exact: true }).waitFor();
+    await owner.page.getByRole('button', { name: 'Previous' }).click();
+    await owner.page.getByText('Page 1 of 2', { exact: true }).waitFor();
+    await foreign.page.getByRole('link', { name: 'File events' }).click();
+    await foreign.page.getByText('No file events received', { exact: true }).waitFor();
   }
   await owner.page.getByRole('button', { name: 'Sign out' }).click();
   await owner.page.getByRole('button', { name: 'Sign in' }).waitFor();
+  if (process.env.GUARDIAN_COLLECTOR_FIXTURE === '1') {
+    await owner.page.getByLabel('Email address').fill(foreign.fixtureLogin.email);
+    await owner.page.getByLabel('Password').fill(foreign.fixtureLogin.password);
+    await owner.page.getByRole('button', { name: 'Sign in' }).click();
+    await owner.page.getByRole('link', { name: 'File events' }).click();
+    await owner.page.getByText('No file events received', { exact: true }).waitFor();
+    assert.equal(await owner.page.getByRole('table').count(), 0);
+  }
   await foreign.page.getByText('Realtime connected', { exact: true }).waitFor();
   assert.equal((await stop())[0], 0);
 });

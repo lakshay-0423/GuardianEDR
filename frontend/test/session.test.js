@@ -57,15 +57,27 @@ test('a delayed refresh cannot restore credentials after logout', async (context
   }
 });
 
-test('a response from the old account is discarded after a new login', async (context) => {
+test('a late file-event response from the old account is discarded after a new login', async (context) => {
   storeTokens(a);
   const result = deferred();
   context.mock.method(globalThis, 'fetch', () => result.promise);
-  const rejected = assert.rejects(apiRequest('/api/dashboard/summary'), { status: 401 });
+  const rejected = assert.rejects(apiRequest('/api/events?category=FILE'), { status: 401 });
   storeTokens(b);
   result.resolve(response({ data: { summary: { totalEndpoints: 3 } } }));
   await rejected;
   assert.equal(getStoredTokens().accessToken, b.accessToken);
+});
+
+test('a cancelled file-event request passes its signal to fetch and preserves the session', async (context) => {
+  storeTokens(a);
+  const controller = new AbortController();
+  context.mock.method(globalThis, 'fetch', async (_, options) => {
+    assert.equal(options.signal, controller.signal);
+    throw new DOMException('Aborted', 'AbortError');
+  });
+  controller.abort();
+  await assert.rejects(apiRequest('/api/events?category=FILE', { signal: controller.signal }), { name: 'AbortError' });
+  assert.equal(getStoredTokens().accessToken, a.accessToken);
 });
 
 test('switching accounts in another tab invalidates the old view without removing the new login', () => {

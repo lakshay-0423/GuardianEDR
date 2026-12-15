@@ -412,7 +412,8 @@ button {
   gap: 0.45rem;
 }
 
-.event-log-filters select {
+.event-log-filters select,
+.event-log-filters input {
   background: #101c30;
   border: 1px solid #30415d;
   border-radius: 7px;
@@ -420,6 +421,23 @@ button {
   min-width: 12rem;
   padding: 0.6rem 0.7rem;
 }
+
+.event-log-filters > button { align-self: end; }
+
+.file-event-path {
+  min-width: 14rem;
+  max-width: 25rem;
+  overflow-wrap: anywhere;
+}
+
+.file-event-details summary { cursor: pointer; }
+.file-event-details summary:focus-visible {
+  outline: 2px solid #77c4ff;
+  outline-offset: 3px;
+}
+.file-event-details dl { min-width: 14rem; max-width: 25rem; }
+.file-event-details dt { font-weight: 700; margin-top: 0.5rem; }
+.file-event-details dd { margin: 0; overflow-wrap: anywhere; }
 
 .event-log-error {
   align-items: center;

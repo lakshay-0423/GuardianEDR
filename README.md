@@ -55,3 +55,4 @@ See [Windows collector verification](docs/telemetry-collectors.md) for the proce
 See [Versioned telemetry schema](docs/telemetry-schema.md) for the ingestion contract and rollout behavior.
 See [Durable telemetry delivery](docs/telemetry-delivery.md) for batching, protected spooling, and recovery.
 See [File event ingestion](docs/file-telemetry.md) for watcher scope, internal exclusions, and owner-scoped reads.
+Open **File events** in the dashboard to inspect collected file activity by endpoint, operation, and occurrence time.

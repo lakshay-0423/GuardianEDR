@@ -4,12 +4,31 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createServer } from 'vite';
 
-let server, App, AuthContext, TopNavigation;
+let server, App, AuthContext, TopNavigation, FileEventCells;
 before(async () => {
   server = await createServer({ server: { middlewareMode: true, watch: null, ws: false }, appType: 'custom' });
   ({ default: App } = await server.ssrLoadModule('/src/App.jsx'));
   ({ default: AuthContext } = await server.ssrLoadModule('/src/auth/context.js'));
   ({ default: TopNavigation } = await server.ssrLoadModule('/src/components/TopNavigation.jsx'));
+  ({ default: FileEventCells } = await server.ssrLoadModule('/src/components/FileEventCells.jsx'));
+});
+
+test('file details render rename paths as text and distinguish zero from unavailable size', () => {
+  const event = {
+    id: 'fixture-event', producerEventId: 'fixture-producer', schemaVersion: 1, category: 'FILE', eventType: 'FILE_RENAMED',
+    occurredAt: '2025-01-02T03:04:05Z', ingestedAt: '2025-01-02T03:04:07Z',
+    payload: { fileName: 'fixture', path: '<em>new</em>', previousPath: 'C:/fixture/old', fileSizeBytes: 0 },
+  };
+  const html = renderToStaticMarkup(createElement(FileEventCells, { event }));
+  assert.match(html, /Previous path C:\/fixture\/old/);
+  assert.match(html, /New path &lt;em&gt;new&lt;\/em&gt;/);
+  assert.doesNotMatch(html, /<em>/);
+  assert.match(html, /0 bytes/);
+  assert.match(html, /fixture-producer/);
+  assert.match(html, /2025-01-02T03:04:07\.000Z/);
+  assert.doesNotMatch(renderToStaticMarkup(createElement(FileEventCells, {
+    event: { ...event, eventType: 'FILE_DELETED', payload: { ...event.payload, fileSizeBytes: null } },
+  })), /0 bytes/);
 });
 after(() => server?.close());
 

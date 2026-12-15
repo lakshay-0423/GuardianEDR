@@ -499,6 +499,20 @@ test('file events persist immutably through both ingestion routes and owner-scop
   assert.equal(own.body.data.pagination.total, 2);
   assert.equal(own.body.data.events[0].category, 'FILE');
   assert.ok(own.body.data.events[0].payload.path);
+  const renameQuery = query + '&category=FILE&eventType=FILE_RENAMED';
+  const interval = '&from=2025-01-02T03%3A04%3A05.123Z&to=2025-01-02T03%3A04%3A06Z';
+  const filtered = await request(renameQuery + interval, { bearer: userA.bearer });
+  assert.equal(filtered.body.data.pagination.total, 1);
+  assert.equal(filtered.body.data.events[0].id, saved.id);
+  const foreignFiltered = await request(renameQuery + interval, { bearer: userB.bearer });
+  assert.equal(foreignFiltered.body.data.pagination.total, 0);
+  assert.deepEqual(foreignFiltered.body.data.events, []);
+  const excluded = await request(renameQuery + '&to=2025-01-02T03%3A04%3A05.123Z', { bearer: userA.bearer });
+  assert.equal(excluded.body.data.pagination.total, 0);
+  for (const suffix of ['&from=2025-01-01', '&limit=101', '&page=10001',
+    '&from=2025-01-03T00%3A00%3A00Z&to=2025-01-01T00%3A00%3A00Z']) {
+    assert.equal((await request(renameQuery + suffix, { bearer: userA.bearer })).status, 400);
+  }
   assert.equal((await request(query + '&category=PROCESS', { bearer: userA.bearer })).body.data.pagination.total, 1);
   assert.deepEqual((await request(query, { bearer: userB.bearer })).body.data.events, []);
   assert.equal((await request(`/api/endpoints/${agent.endpointId}/events`, { bearer: userB.bearer })).status, 404);

@@ -17,6 +17,10 @@ const Sidebar = () => {
         <span aria-hidden="true">Logs</span>
         Event logs
       </a>
+      <a href="/events/files" aria-current={currentPath === '/events/files' ? 'page' : undefined}
+        className={`sidebar__link ${currentPath === '/events/files' ? 'active' : ''}`}>
+        File events
+      </a>
     </nav>
 
   </aside>

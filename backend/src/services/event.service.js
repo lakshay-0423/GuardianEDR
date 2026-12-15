@@ -9,12 +9,15 @@ const listEventLogs = async (userId, {
   endpointId,
   category,
   eventType,
+  from,
+  to,
   limit,
   page,
 }) => {
   const endpointFilter = getDashboardEndpointFilter(userId, endpointId ? { id: endpointId } : {});
   const where = {
     ...(eventType ? { eventType } : {}),
+    ...((from || to) && { occurredAt: { gte: from, lt: to } }),
     ...(category === 'FILE' && { category }),
     ...(category === 'PROCESS' && {
       OR: [{ category: 'PROCESS' }, { category: null, eventType: { in: processTypes } }],

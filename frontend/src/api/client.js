@@ -101,6 +101,7 @@ const sendRequest = async (path, options, accessToken) => {
   const response = await fetch(`${API_BASE_URL}${path}`, {
     method: options.method ?? 'GET',
     headers,
+    signal: options.signal,
     body: options.body ? JSON.stringify(options.body) : undefined,
   });
   const payload = await parseResponse(response);
@@ -154,7 +155,7 @@ export const apiRequest = async (
     requireSession(session.sessionId);
     return payload;
   } catch (error) {
-    if (error instanceof ApiError && error.status === 401 && retryOnUnauthorized) {
+    if (!options.signal?.aborted && error instanceof ApiError && error.status === 401 && retryOnUnauthorized) {
       try {
         const accessToken = await refreshAccessToken(session);
         requireSession(session.sessionId);
@@ -162,7 +163,7 @@ export const apiRequest = async (
         requireSession(session.sessionId);
         return payload;
       } catch (refreshError) {
-        clearStoredTokens(session.sessionId);
+        if (!options.signal?.aborted) clearStoredTokens(session.sessionId);
         throw refreshError;
       }
     }
