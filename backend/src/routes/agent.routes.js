@@ -19,6 +19,9 @@ router.post('/register', requireEnrollmentToken, validateBody(agentRegisterSchem
 router.post('/heartbeat', authenticateAgent, validateBody(agentHeartbeatSchema), agentController.heartbeat);
 router.post('/heartbeat/stream', authenticateAgent, validateBody(z.object({}).strict()), agentController.openHeartbeatStream);
 router.post('/events', authenticateAgent, validateBody(agentTelemetrySchema), agentController.ingestEvent);
+router.post('/events/batch', authenticateAgent, validateBody(z.object({
+  events: z.array(z.unknown()).min(1).max(100),
+}).strict()), agentController.ingestBatch);
 router.post('/credentials/refresh', validateBody(z.object({
   endpointId: z.uuid(), agentId: z.uuid(), renewableCredential: enrollmentTokenSchema,
 }).strict()), credentials.refresh);

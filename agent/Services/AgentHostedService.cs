@@ -43,8 +43,8 @@ public sealed class AgentHostedService(
 
         if (storedCredentials.Status == AgentCredentialLoadStatus.Available)
         {
-            while (await credentialManager.GetAsync(cancellationToken) is null)
-                await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken);
+            // Temporary renewal failure leaves delivery offline while allowing same-identity local spooling.
+            await credentialManager.GetAsync(cancellationToken);
             _logger.LogInformation(
                 "Recovered protected agent credentials. AgentId: {AgentId}; HeartbeatIntervalSeconds: {HeartbeatIntervalSeconds}",
                 storedCredentials.Credentials!.AgentId,

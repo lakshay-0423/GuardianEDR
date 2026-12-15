@@ -27,6 +27,7 @@ app.use(['/api/auth', '/api/dashboard', '/api/endpoints', '/api/events', '/api/u
   res.set('Cache-Control', 'no-store');
   next();
 });
+app.use('/api/agent/events/batch', express.json({ limit: 786432 }));
 app.use(express.json({ limit: '1mb' }));
 app.use(express.urlencoded({ extended: false }));
 app.use(requestLogger);

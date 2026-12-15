@@ -120,4 +120,4 @@ const agentTelemetrySchema = z.unknown().transform((input, context) => {
   return z.NEVER;
 });
 
-module.exports = { agentTelemetrySchema, normalizedSchema, processTypes };
+module.exports = { agentTelemetrySchema, normalizedSchema, productionSchema, processTypes };

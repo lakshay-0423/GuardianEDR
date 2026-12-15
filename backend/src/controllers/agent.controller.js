@@ -4,6 +4,9 @@ const telemetryService = require('../services/telemetry.service');
 const logger = require('../config/logger');
 const asyncHandler = require('../utils/asyncHandler');
 const { publish } = require('../websocket/publications');
+const { z } = require('zod');
+const { productionSchema } = require('../validations/telemetry.validation');
+const eventIdSchema = z.uuid();
 
 const register = asyncHandler(async (req, res) => {
   const registration = await enrollmentService.registerEndpoint(req.enrollmentToken, req.body);
@@ -44,7 +47,23 @@ const ingestEvent = asyncHandler(async (req, res) => {
   });
 });
 
+const ingestBatch = asyncHandler(async (req, res) => {
+  const seen = new Set();
+  const events = req.body.events.map((event, index) => {
+    const id = eventIdSchema.safeParse(event?.eventId);
+    const eventId = id.success ? id.data.toLowerCase() : null;
+    const duplicate = eventId && seen.has(eventId);
+    if (eventId) seen.add(eventId);
+    if (duplicate) return { index, eventId, reason: 'REPEATED_BATCH_ID' };
+    if (Buffer.byteLength(JSON.stringify(event)) > 262144) return { index, eventId, reason: 'EVENT_TOO_LARGE' };
+    const parsed = productionSchema.safeParse(event);
+    return parsed.success ? { index, eventId, input: parsed.data } : { index, eventId, reason: 'INVALID_EVENT' };
+  });
+  res.json({ success: true, data: { results: await telemetryService.ingestBatch(req.agent, events) } });
+});
+
 module.exports = {
+  ingestBatch,
   heartbeat,
   ingestEvent,
   openHeartbeatStream,

@@ -1,0 +1,33 @@
+# Durable telemetry delivery
+
+The Windows process collector submits its existing [R9 envelope](telemetry-schema.md) to a shared delivery worker. File telemetry stays local. Network and Windows Security collectors and ingestion remain disabled.
+
+## Acceptance and storage
+
+`ITelemetrySubmission.TrySubmit` reports admission to a bounded in-memory handoff. The queue rejects new submissions when full. Durable acceptance occurs after DPAPI protection, a write-through file flush, and same-directory rename. The file contains the original serialized envelope, including producer ID, and is immutable after acceptance. A single worker holds an exclusive spool lease. The spool uses standard .NET file APIs and Windows DPAPI CurrentUser.
+
+The spool lives under `Registration:CredentialDirectory/telemetry`, defaulting to the current user's LocalAppData GuardianEDR directory. Credentials remain in their separate DPAPI file. A protected binding ties the spool to endpoint UUID, agent UUID, and normalized backend address. Rotation and authorized recovery for that same identity can reuse queued events. An unexpected identity, destination, or spool version fails closed. Use a private credential directory with access restricted to the agent account and its normal administrators. Filenames and filesystem metadata reveal producer UUIDs, sizes, approximate enqueue times, and quarantine state. Protected payloads can still be accessed by the running Windows account or a sufficiently privileged attacker.
+
+Under `TelemetryDelivery`, defaults are 128 pending memory items, 2,048 durable or quarantined records, 32 MiB of protected record bytes, 256 KiB per serialized event, 50 events and 512 KiB per batch, a two-second flush interval, a 60-second retry cap, and 72-hour active retention. Filesystem overhead, the lease and marker, and one encrypted temporary write are additional to the protected-byte quota. The worker rejects new records at capacity and leaves previously accepted records intact. Corrupt records are moved to protected quarantine and keep counting against both quotas. An operator can archive or remove quarantined records with the agent stopped. Expired records and recognized permanent rejections are removed and counted. Logs contain counters and sanitized reasons.
+
+## Batch contract
+
+`POST /api/agent/events/batch` requires secure transport and the current R5 agent credential. It accepts a strict `{ "events": [...] }` body with 1–100 normalized events, a 768 KiB body limit and a 256 KiB per-item limit. The server assigns endpoint identity and reuses R9 validation and persistence. A successful HTTP response contains `data.results` with zero-based `index`, `eventId`, `status` and, for rejections, a bounded reason. An invalid ID is returned as null at the corresponding index. The first occurrence of an ID is evaluated and subsequent occurrences in the same request are rejected as repeated IDs.
+
+Valid entries are processed under the existing R5 endpoint transaction. An unexpected database failure rolls back the transaction and returns a server error. Validation failures and immutable identity conflicts are reported per item. A committed first write returns `accepted` and identical replay returns `duplicate`. The single-event endpoint remains available for older agents.
+
+The agent validates indexes and IDs before finalizing anything. Missing results stay durable. Malformed, duplicate-index, or mismatched-ID acknowledgments keep the batch for retry. A known per-event permanent rejection is finalized and counted. The worker keeps one batch in flight and uses capped exponential backoff with jitter for temporary failures, respecting bounded Retry-After values. A 401 uses the shared R5 credential manager. A 403 stops delivery and preserves the spool. Whole-request failures stay retryable because they do not establish any particular event's disposition. Delivery generally starts with earlier queued files, and ordering across retries is best effort.
+
+## Recovery and verification
+
+On restart, the worker reopens the same spool, cleans up incomplete pending writes, and retries unacknowledged records with their original IDs. Existing credentials permit startup during a temporary renewal outage. The host stops the collector, drains the bounded memory handoff within its shutdown deadline, and cancels transmission. A forced stop or write failure before durable acceptance can lose memory-only events. A stop after server commit but before local removal can cause replay, which PostgreSQL handles idempotently. Disk and filesystem durability depend on the host honoring flush and rename.
+
+Run `node scripts/verify.cjs all` for general regressions and use the disposable fixture and Chromium setup in [the R7 runbook](end-to-end-verification.md). The collector integration scenario also interrupts the agent transport, restarts the actual Windows agent with queued events, drops a committed batch response, and verifies duplicate acknowledgment, queue drain, and owner-scoped browser rendering. Run the collector verification using `node scripts/verify.cjs collectors`, or separate the native WMI step as described in [the collector runbook](telemetry-collectors.md).
+
+Delivery is at least once for durably accepted records within capacity and retention constraints. It cannot recover records that never reached the spool. In TD-001, native WMI observed 0/3 short-lived starts and 0/3 short-lived terminations. Durable delivery cannot recreate observations the collector never emitted.
+
+## Observed verification
+
+The Windows snapshot fixture produced two process events during a controlled transport interruption. The files totaled 1,612 protected bytes. The agent restarted while the transport remained interrupted, retaining both IDs. After PostgreSQL committed the batch, the test dropped the response and restarted the agent again. On replay, PostgreSQL acknowledged the existing rows and the spool reached zero active files. Four total process events from the before-and-during-outage fixtures rendered for the owner; the other account saw none. The final duplicate acknowledgment and drain took 613 ms from the start of that wait. The outage snapshot measured 66.7 MB working set, 20.5 MB private memory, and 1.72 cumulative CPU seconds. These are fixture observations with two pending records, not a capacity benchmark.
+
+A separate PostgreSQL test stopped one actual Express child process after successful ingestion and replayed the batch through a new child process against the same database. It received a duplicate acknowledgment and found one row. Another test injected a database error after a valid item and verified that the transaction rolled back and the request returned no acknowledgments.

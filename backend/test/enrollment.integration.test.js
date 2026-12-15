@@ -463,6 +463,78 @@ const openStream = (bearer) => request('/api/agent/heartbeat/stream', { method: 
 const newAgent = async () => (await enroll((await issue(userA)).token, inventory())).body.data;
 const readEndpoint = (id) => prisma.endpoint.findUniqueOrThrow({ where: { id } });
 
+test('batch ingestion acknowledges committed items, rejects conflicts and preserves endpoint isolation', async () => {
+  const sample = { ...require('./fixtures/telemetry-v1.json').process, eventId: randomUUID() };
+  const agent = await newAgent();
+  const second = (await enroll((await issue(userB)).token, inventory())).body.data;
+  const post = (json, bearer = agent.agentToken, raw) =>
+    request('/api/agent/events/batch', { method: 'POST', bearer, json, raw });
+  for (const body of [{ events: [] }, { events: Array(101).fill(sample) }, { events: [sample], ownerId: userA.id }])
+    assert.equal((await post(body)).status, 400);
+  assert.equal((await post(undefined, agent.agentToken, JSON.stringify({ events: ['x'.repeat(786432)] }))).status, 413);
+  for (const bearer of [userA.bearer, (await issue(userA)).token, 'invalid-agent-credential'])
+    assert.equal((await post({ events: [sample] }, bearer)).status, 401);
+  const endpoint = await readEndpoint(agent.endpointId);
+  const expired = agentTokens.signAgentToken({
+    ...endpoint, endpointId: endpoint.id, sessionId: agent.credentialSessionId, expiresIn: -1,
+  });
+  assert.equal((await post({ events: [sample] }, expired)).status, 401);
+  const ownerless = await prisma.endpoint.create({ data: asEndpoint(inventory()) });
+  const ownerlessToken = agentTokens.signAgentToken({ ...ownerless, endpointId: ownerless.id, sessionId: randomUUID() });
+  assert.equal((await post({ events: [sample] }, ownerlessToken)).status, 401);
+
+  const mixed = await post({ events: [
+    sample, { ...sample, eventId: randomUUID(), schemaVersion: 99 },
+    require('./fixtures/telemetry-v1.json').file, sample,
+    { ...sample, eventId: randomUUID(), payload: { ...sample.payload, ownerId: userB.id } },
+  ] });
+  assert.equal(mixed.status, 200);
+  assert.deepEqual(mixed.body.data.results.map(({ status, reason }) => reason ?? status),
+    ['accepted', 'INVALID_EVENT', 'INVALID_EVENT', 'REPEATED_BATCH_ID', 'INVALID_EVENT']);
+  const saved = await prisma.event.findUniqueOrThrow({
+    where: { endpointId_producerEventId: { endpointId: agent.endpointId, producerEventId: sample.eventId } },
+  });
+  assert.deepEqual(saved.payload, sample.payload);
+
+  const replay = await Promise.all(Array.from({ length: 5 }, () => post({ events: [sample] })));
+  assert.ok(replay.every(({ body }) => body.data.results[0].status === 'duplicate'));
+  const conflict = await post({ events: [{ ...sample, payload: { ...sample.payload, processId: 99 } }] });
+  assert.equal(conflict.body.data.results[0].reason, 'IDENTITY_CONFLICT');
+  assert.deepEqual(await prisma.event.findUniqueOrThrow({ where: { id: saved.id } }), saved);
+  assert.equal(await prisma.event.count({ where: { endpointId: agent.endpointId } }), 1);
+  assert.equal((await post({ events: [sample] }, second.agentToken)).body.data.results[0].status, 'accepted');
+  assert.equal(await prisma.event.count({ where: { producerEventId: sample.eventId } }), 2);
+  assert.deepEqual((await request(`/api/events?endpointId=${agent.endpointId}`, { bearer: userB.bearer })).body.data.events, []);
+  const beforeFailure = { ...sample, eventId: randomUUID() };
+  const triggerFailure = { ...sample, eventId: randomUUID(), payload: { ...sample.payload, processName: 'fixture-batch-rollback' } };
+  await prisma.$executeRaw`
+    CREATE FUNCTION fixture_reject_batch_event() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN
+      IF NEW.payload->>'processName' = 'fixture-batch-rollback' THEN
+        RAISE EXCEPTION 'synthetic batch persistence failure';
+      END IF;
+      RETURN NEW;
+    END $$
+  `;
+  try {
+    await prisma.$executeRaw`
+      CREATE TRIGGER fixture_reject_batch_event BEFORE INSERT ON "Event"
+      FOR EACH ROW EXECUTE FUNCTION fixture_reject_batch_event()
+    `;
+    const failed = await post({ events: [beforeFailure, triggerFailure] });
+    assert.equal(failed.status, 500);
+    assert.equal(failed.body.data, undefined);
+    assert.equal(await prisma.event.count({
+      where: { producerEventId: { in: [beforeFailure.eventId, triggerFailure.eventId] } },
+    }), 0);
+  } finally {
+    await prisma.$executeRaw`DROP TRIGGER IF EXISTS fixture_reject_batch_event ON "Event"`;
+    await prisma.$executeRaw`DROP FUNCTION fixture_reject_batch_event()`;
+  }
+  assert.equal((await manage(userA, agent.endpointId, 'revoke')).status, 200);
+  assert.equal((await post({ events: [sample] })).status, 401);
+});
+
 test('normalized ingestion is immutable and idempotent per authenticated endpoint', async () => {
   const sample = require('./fixtures/telemetry-v1.json').process;
   const agent = await newAgent();
@@ -507,6 +579,47 @@ test('normalized ingestion is immutable and idempotent per authenticated endpoin
   assert.equal((await request(`/api/endpoints/${agent.endpointId}/events`, { bearer: userB.bearer })).status, 404);
   assert.equal((await manage(userA, agent.endpointId, 'revoke')).status, 200);
   assert.equal((await send(agent, sample)).status, 401);
+});
+
+test('a committed batch can be replayed after a real backend process restart', async () => {
+  const { spawn } = require('node:child_process');
+  const path = require('node:path');
+  const agent = await newAgent();
+  const event = { ...require('./fixtures/telemetry-v1.json').process, eventId: randomUUID() };
+  const script = `
+    const server = require('node:http').createServer(require('./src/app'));
+    server.listen(0, '127.0.0.1', () => process.send(server.address().port));
+    process.on('message', () => {
+      server.close(() => process.exit(0));
+      server.closeAllConnections();
+    });
+  `;
+  const submit = async (expected) => {
+    const child = spawn(process.execPath, ['-e', script], {
+      cwd: path.join(__dirname, '..'), stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+    });
+    const closed = once(child, 'exit');
+    try {
+      const [port] = await Promise.race([
+        once(child, 'message', { signal: AbortSignal.timeout(10000) }),
+        closed.then(() => { throw new Error('Fixture backend exited before listening'); }),
+      ]);
+      const response = await fetch(`http://127.0.0.1:${port}/api/agent/events/batch`, {
+        method: 'POST',
+        signal: AbortSignal.timeout(10000),
+        headers: { authorization: `Bearer ${agent.agentToken}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ events: [event] }),
+      });
+      assert.equal(response.status, 200);
+      assert.deepEqual((await response.json()).data.results, [{ index: 0, eventId: event.eventId, status: expected }]);
+    } finally {
+      if (child.connected) child.send('stop');
+      assert.equal((await closed)[0], 0);
+    }
+  };
+  await submit('accepted');
+  await submit('duplicate');
+  assert.equal(await prisma.event.count({ where: { endpointId: agent.endpointId, producerEventId: event.eventId } }), 1);
 });
 
 test('heartbeat authenticates only current R5 agent sessions and validates the strict contract', async () => {

@@ -2,16 +2,15 @@ using Guardian.Agent.Models;
 
 namespace Guardian.Agent.Services;
 
-public sealed class CompositeProcessTelemetrySink(
+internal sealed class CompositeProcessTelemetrySink(
     StructuredProcessTelemetryLogger telemetryLogger,
-    IProcessEventBuffer eventBuffer) : IProcessTelemetrySink
+    ITelemetrySubmission submission) : IProcessTelemetrySink
 {
     private readonly StructuredProcessTelemetryLogger _telemetryLogger = telemetryLogger;
-    private readonly IProcessEventBuffer _eventBuffer = eventBuffer;
 
     public void Handle(ProcessTelemetryEvent processEvent)
     {
         _telemetryLogger.Handle(processEvent);
-        _eventBuffer.Handle(processEvent);
+        submission.TrySubmit(TelemetryMapping.FromProcess(processEvent));
     }
 }

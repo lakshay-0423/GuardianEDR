@@ -20,6 +20,8 @@ if (!OperatingSystem.IsWindows())
 
 var checks = new (string Name, Func<Task> Run)[]
 {
+    ("durable telemetry spool protects records and recovers across reopen", DurableDeliveryChecks.SpoolAsync),
+    ("batch acknowledgments reject miscorrelation and preserve partial results", DurableDeliveryChecks.AcknowledgmentsAsync),
     ("telemetry matches shared fixtures and keeps identity through retry and renewed credentials", TelemetryChecks.RunAsync),
     ("process queue drops new events at capacity and supports cancellation", ProcessCollectorChecks.QueueAsync),
     ("WMI termination correlates missing names while preserving the fixture filter", ProcessCollectorChecks.TerminationCorrelationAsync),

@@ -22,7 +22,7 @@ const sameContent = (event, data) => event.eventType === data.eventType
   && event.schemaVersion === data.schemaVersion && +event.occurredAt === +data.occurredAt
   && isDeepStrictEqual(event.payload, data.payload);
 
-const ingestEvent = (identity, input) => authorizedOperation(identity, async (db, endpointId) => {
+const persistEvent = async (db, endpointId, input) => {
   const data = normalize(endpointId, input);
   if (!data.producerEventId) {
     const event = await db.event.create({ data, select: eventFields });
@@ -36,6 +36,27 @@ const ingestEvent = (identity, input) => authorizedOperation(identity, async (db
   });
   if (!sameContent(event, data)) throw new HttpError(409, 'Producer event identity conflicts with an existing event');
   return { event: projectEvent(event), duplicate: count === 0 };
+};
+
+const ingestEvent = (identity, input) =>
+  authorizedOperation(identity, (db, endpointId) => persistEvent(db, endpointId, input));
+
+const ingestBatch = (identity, events) => authorizedOperation(identity, async (db, endpointId) => {
+  const results = [];
+  for (const { index, eventId, input, reason } of events) {
+    if (reason) {
+      results.push({ index, eventId, status: 'rejected', reason });
+      continue;
+    }
+    try {
+      const { duplicate } = await persistEvent(db, endpointId, input);
+      results.push({ index, eventId, status: duplicate ? 'duplicate' : 'accepted' });
+    } catch (error) {
+      if (!(error instanceof HttpError) || error.statusCode !== 409) throw error;
+      results.push({ index, eventId, status: 'rejected', reason: 'IDENTITY_CONFLICT' });
+    }
+  }
+  return results;
 });
 
-module.exports = { ingestEvent };
+module.exports = { ingestEvent, ingestBatch };

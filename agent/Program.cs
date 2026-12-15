@@ -44,8 +44,8 @@ builder.Services
     .ValidateOnStart();
 
 builder.Services
-    .AddOptions<ProcessEventTransmissionOptions>()
-    .Bind(builder.Configuration.GetSection(ProcessEventTransmissionOptions.SectionName))
+    .AddOptions<TelemetryDeliveryOptions>()
+    .Bind(builder.Configuration.GetSection("TelemetryDelivery"))
     .ValidateDataAnnotations()
     .ValidateOnStart();
 
@@ -69,13 +69,9 @@ builder.Services.AddSingleton<IFileMonitoringPathResolver, WindowsFileMonitoring
 builder.Services.AddSingleton<IFileMonitor, FileSystemWatcherMonitor>();
 builder.Services.AddSingleton<IFileTelemetrySink, StructuredFileTelemetryLogger>();
 builder.Services.AddSingleton<StructuredProcessTelemetryLogger>();
-builder.Services.AddSingleton<IProcessEventBuffer, ProcessEventBuffer>();
-builder.Services.AddSingleton<IProcessTelemetrySink>(serviceProvider =>
-{
-    var telemetryLogger = serviceProvider.GetRequiredService<StructuredProcessTelemetryLogger>();
-    var eventBuffer = serviceProvider.GetRequiredService<IProcessEventBuffer>();
-    return new CompositeProcessTelemetrySink(telemetryLogger, eventBuffer);
-});
+builder.Services.AddSingleton<TelemetryDeliveryWorker>();
+builder.Services.AddSingleton<ITelemetrySubmission>(services => services.GetRequiredService<TelemetryDeliveryWorker>());
+builder.Services.AddSingleton<IProcessTelemetrySink, CompositeProcessTelemetrySink>();
 static void ConfigureCredentialClient(IServiceProvider serviceProvider, HttpClient client)
 {
     var options = serviceProvider.GetRequiredService<IOptions<AgentRegistrationOptions>>().Value;
@@ -96,19 +92,15 @@ builder.Services.AddHttpClient<IAgentHeartbeatClient, AgentHeartbeatClient>((ser
     client.Timeout = TimeSpan.FromSeconds(options.TimeoutSeconds);
 }).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
   .RedactLoggedHeaders(_ => true);
-builder.Services.AddHttpClient<IAgentEventClient, AgentEventClient>((serviceProvider, client) =>
-{
-    var options = serviceProvider.GetRequiredService<IOptions<AgentRegistrationOptions>>().Value;
-    client.BaseAddress = new Uri($"{options.BackendBaseUrl.TrimEnd('/')}/");
-    client.Timeout = TimeSpan.FromSeconds(options.TimeoutSeconds);
-}).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
+builder.Services.AddHttpClient<TelemetryBatchClient>(ConfigureCredentialClient)
+  .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
   .RedactLoggedHeaders(_ => true);
 builder.Services.Configure<HostOptions>(options => options.ServicesStartConcurrently = false);
 builder.Services.AddHostedService<AgentHostedService>();
 builder.Services.AddHostedService<AgentRenewalHostedService>();
 builder.Services.AddHostedService<HeartbeatHostedService>();
+builder.Services.AddHostedService<TelemetryDeliveryWorker>(services => services.GetRequiredService<TelemetryDeliveryWorker>());
 builder.Services.AddHostedService<ProcessMonitoringHostedService>();
-builder.Services.AddHostedService<ProcessEventTransmissionHostedService>();
 builder.Services.AddHostedService<FileMonitoringHostedService>();
 
 using var host = builder.Build();

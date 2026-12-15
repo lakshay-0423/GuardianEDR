@@ -1,8 +1,9 @@
 const assert = require('node:assert/strict');
-const { spawn } = require('node:child_process');
+const { execFileSync, spawn } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 const { once } = require('node:events');
-const { copyFile, mkdtemp, readFile, rm, stat } = require('node:fs/promises');
+const { copyFile, mkdtemp, readFile, readdir, rm, stat } = require('node:fs/promises');
+const { createInterface } = require('node:readline');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
@@ -12,7 +13,7 @@ const { chromium } = require('../../frontend/node_modules/playwright');
 const { closeHttp, configureFixture, loopbackServer } = require('./httpFixture');
 const { openFixtures, prismaMigrate } = require('./disposableDatabase');
 
-test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 340000 }, async (t) => {
+test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 420000 }, async (t) => {
   assert.equal(process.platform, 'win32');
   const exe = path.resolve(__dirname, '../../agent/bin/Debug/net8.0-windows/Guardian.Agent.exe');
   assert.ok((await stat(exe)).isFile());
@@ -25,6 +26,9 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 3400
   frontend.get(['/login', '/events'], (_, res) => res.sendFile(path.resolve(__dirname, '../../frontend/dist/index.html')));
   let app, browser, prisma, ws, server, agent, latestAgentBearer;
   let unavailable = false;
+  let loseNextBatch = false;
+  let lostBatch;
+  const replayed = new Set();
   const requests = [];
   const stop = async () => {
     if (!agent) return;
@@ -53,6 +57,23 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 3400
     if (req.url.startsWith('/api/agent/')) {
       if (unavailable) { req.socket.destroy(); return; }
       const route = req.url;
+      if (route === '/api/agent/events/batch') {
+        const end = res.end;
+        res.end = function (body, ...args) {
+          if (res.statusCode === 200 && body) {
+            const { data } = JSON.parse(body.toString());
+            for (const result of data.results) if (result.status === 'duplicate') replayed.add(result.eventId);
+            if (loseNextBatch && data.results.some(({ status }) => status === 'accepted')) {
+              loseNextBatch = false;
+              lostBatch = data.results.filter(({ status }) => status === 'accepted').map(({ eventId }) => eventId);
+              unavailable = true;
+              req.socket.destroy();
+              return this;
+            }
+          }
+          return end.call(this, body, ...args);
+        };
+      }
       res.once('finish', () => {
         requests.push({ route, status: res.statusCode });
         if (route === '/api/agent/heartbeat' && res.statusCode === 200)
@@ -107,10 +128,15 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 3400
       GUARDIAN_AGENT_FileMonitoring__Enabled: 'false',
       ...authorization,
     });
-    const child = spawn(exe, { cwd: path.dirname(exe), env, stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true });
+    const child = spawn(exe, { cwd: path.dirname(exe), env, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
     child.stdin.on('error', () => {});
     const done = once(child, 'exit');
-    agent = { child, done };
+    const running = { child, done, spoolReady: false };
+    createInterface({ input: child.stdout }).on('line', (line) => {
+      try { if (JSON.parse(line).Message === 'Telemetry spool ready.') running.spoolReady = true; }
+      catch { /* Non-JSON console output is ignored. */ }
+    });
+    agent = running;
     await once(child, 'spawn');
   };
   browser = await chromium.launch(process.env.GUARDIAN_CHROMIUM_CHANNEL ? { channel: process.env.GUARDIAN_CHROMIUM_CHANNEL } : {});
@@ -233,10 +259,11 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 3400
     const marker = `guardianfixture${randomUUID().replaceAll('-', '').slice(0, 12)}`;
     const image = path.join(storage, `${marker}.exe`);
     await copyFile(path.join(process.env.SystemRoot, 'System32', 'cmd.exe'), image);
-    await start({
+    const processOptions = {
       GUARDIAN_AGENT_ProcessMonitoring__Enabled: 'true',
       GUARDIAN_AGENT_ProcessMonitoring__ProcessNameFilter: marker,
-    });
+    };
+    await start(processOptions);
     const before = await read();
     await wait('collector worker heartbeat', async () => +(await read()).heartbeatReceivedAt > +before.heartbeatReceivedAt);
     const child = spawn(image, ['/d', '/c', 'pause'], { stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true });
@@ -275,6 +302,62 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 3400
       if (child.exitCode === null) child.kill();
       await exited;
     }
+
+    const spool = path.join(storage, 'telemetry');
+    const records = async () => (await readdir(spool)).filter((name) => name.endsWith('.evt')).sort();
+    await wait('initial collector records acknowledged locally', async () => (await records()).length === 0);
+    unavailable = true;
+    loseNextBatch = true;
+    const duringOutage = spawn(image, ['/d', '/c', 'pause'], { stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true });
+    duringOutage.stdin.on('error', () => {});
+    const outageExit = once(duringOutage, 'exit');
+    let pending;
+    try {
+      await once(duringOutage, 'spawn');
+      await wait('outage start durably queued', async () => (await records()).length === 1);
+      duringOutage.stdin.end('\r\n');
+      assert.equal((await outageExit)[0], 0);
+      pending = await wait('outage termination durably queued', async () => {
+        const queued = await records();
+        return queued.length === 2 && queued;
+      });
+    } finally {
+      if (duringOutage.exitCode === null) duringOutage.kill();
+      await outageExit;
+    }
+    assert.equal(await prisma.event.count(), 2);
+    const pendingBytes = (await Promise.all(pending.map(async (name) => (await stat(path.join(spool, name))).size)))
+      .reduce((sum, size) => sum + size, 0);
+    t.diagnostic(`outage spool: ${pending.length} records, ${pendingBytes} protected bytes`);
+    const resources = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+      `Get-Process -Id ${agent.child.pid} | Select-Object CPU,WorkingSet64,PrivateMemorySize64 | ConvertTo-Json -Compress`],
+    { encoding: 'utf8', timeout: 10000, windowsHide: true });
+    t.diagnostic(`outage agent process sample: ${resources.trim()}`);
+    assert.equal((await stop())[0], 0);
+    await start(processOptions);
+    await wait('restarted agent holds its spool lease during outage', async () => {
+      if (agent.child.exitCode !== null) assert.fail('Agent exited during outage restart');
+      return agent.spoolReady;
+    });
+    assert.deepEqual(await records(), pending);
+    unavailable = false;
+    await wait('committed batch response interrupted', () => lostBatch?.length);
+    assert.equal(await prisma.event.count({ where: { endpointId: endpoint.id, producerEventId: { in: lostBatch } } }), lostBatch.length);
+    for (const id of lostBatch) assert.equal((await records()).includes(id.replaceAll('-', '') + '.evt'), true);
+    assert.equal((await stop())[0], 0);
+    await start(processOptions);
+    assert.ok((await records()).length >= lostBatch.length);
+    unavailable = false;
+    await wait('duplicates acknowledged and restarted spool drained', async () =>
+      lostBatch.every((id) => replayed.has(id)) && (await records()).length === 0);
+    const recovered = await prisma.event.findMany({ where: { endpointId: endpoint.id } });
+    assert.equal(recovered.length, 4);
+    assert.equal(new Set(recovered.map(({ producerEventId }) => producerEventId)).size, 4);
+    for (const name of pending) assert.ok(recovered.some(({ producerEventId }) =>
+      producerEventId.replaceAll('-', '') + '.evt' === name));
+    await owner.page.reload();
+    await owner.page.getByText('4 events', { exact: true }).waitFor();
+    assert.equal((await call('/api/events', { bearer: foreign.bearer })).events.length, 0);
   }
   await owner.page.getByRole('button', { name: 'Sign out' }).click();
   await owner.page.getByRole('button', { name: 'Sign in' }).waitFor();
