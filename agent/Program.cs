@@ -56,18 +56,22 @@ builder.Services
     .ValidateOnStart();
 
 builder.Services.AddSingleton<ISystemInformationCollector, SystemInformationCollector>();
-builder.Services.AddSingleton<IAgentCredentialStore>(_ =>
-    builder.Configuration["Registration:CredentialDirectory"] is { Length: > 0 } directory
-        ? new WindowsAgentCredentialStore(Path.GetFullPath(directory))
-        : new WindowsAgentCredentialStore());
+builder.Services.AddSingleton<IAgentCredentialStore>(_ => new WindowsAgentCredentialStore(AgentStoragePaths.Credentials(builder.Configuration)));
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<AgentCredentialManager>();
 builder.Services.AddSingleton<IAgentRegistrationService, AgentRegistrationService>();
 builder.Services.AddSingleton<IHeartbeatMetricsCollector, SystemHeartbeatMetricsCollector>();
 builder.Services.AddSingleton<IProcessMonitor, WmiProcessMonitor>();
 builder.Services.AddSingleton<IFileMonitoringPathResolver, WindowsFileMonitoringPathResolver>();
-builder.Services.AddSingleton<IFileMonitor, FileSystemWatcherMonitor>();
-builder.Services.AddSingleton<IFileTelemetrySink, StructuredFileTelemetryLogger>();
+builder.Services.AddSingleton<IFileMonitor>(services => new FileSystemWatcherMonitor(
+    services.GetRequiredService<ILogger<FileSystemWatcherMonitor>>(),
+    services.GetRequiredService<IFileMonitoringPathResolver>(),
+    services.GetRequiredService<IOptions<FileMonitoringOptions>>())
+{
+    Exclusions = new FileTelemetryExclusions(AgentStoragePaths.Credentials(builder.Configuration)),
+});
+builder.Services.AddSingleton<StructuredFileTelemetryLogger>();
+builder.Services.AddSingleton<IFileTelemetrySink, FileTelemetrySubmissionSink>();
 builder.Services.AddSingleton<StructuredProcessTelemetryLogger>();
 builder.Services.AddSingleton<TelemetryDeliveryWorker>();
 builder.Services.AddSingleton<ITelemetrySubmission>(services => services.GetRequiredService<TelemetryDeliveryWorker>());

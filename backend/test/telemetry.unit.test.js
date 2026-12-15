@@ -15,7 +15,8 @@ test('v1 accepts shared C# contracts and validates provisional families without 
   };
   const synthetic = normalizedSchema(false);
   assert.equal(agentTelemetrySchema.parse(event).occurredAt.toISOString(), event.occurredAt);
-  for (const candidate of [file, network, security]) {
+  assert.deepEqual(agentTelemetrySchema.parse(file).payload, file.payload);
+  for (const candidate of [network, security]) {
     assert.deepEqual(synthetic.parse(candidate).payload, candidate.payload);
     assert.equal(agentTelemetrySchema.safeParse(candidate).success, false);
   }
@@ -51,4 +52,22 @@ test('strict envelopes reject invalid identity, contracts, timestamps and payloa
     .timestamp.toISOString(), event.occurredAt);
   for (const timestamp of [null, 0, '2025-01-02T03:04:05'])
     assert.equal(agentTelemetrySchema.safeParse({ ...legacyBody, timestamp }).success, false);
+});
+
+test('file envelopes enforce operation-specific paths and metadata', () => {
+  const ordinary = { ...file.payload, previousPath: null };
+  for (const eventType of ['FILE_CREATED', 'FILE_MODIFIED', 'FILE_DELETED'])
+    assert.equal(agentTelemetrySchema.safeParse({
+      ...file, eventType, payload: { ...ordinary, fileSizeBytes: eventType === 'FILE_DELETED' ? null : 3 },
+    }).success, true);
+  for (const invalid of [
+    { ...file, payload: ordinary }, { ...file, payload: { ...file.payload, path: undefined } },
+    { ...file, payload: { ...file.payload, path: 'x'.repeat(32768) } },
+    { ...file, payload: { ...file.payload, fileSizeBytes: -1 } },
+    { ...file, payload: { ...file.payload, content: 'fixture' } },
+    { ...file, eventType: 'PROCESS_STARTED' }, { ...file, eventType: 'FILE_UNKNOWN' },
+    { ...file, source: 'windows.wmi' }, { ...file, schemaVersion: 999 },
+    { ...file, occurredAt: '2025-01-02T03:04:05' }, { ...file, ownerId: file.eventId },
+    { ...file, eventType: 'FILE_DELETED', payload: ordinary },
+  ]) assert.equal(agentTelemetrySchema.safeParse(invalid).success, false);
 });

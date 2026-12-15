@@ -17,7 +17,7 @@ The existing bounded queue retains accepted events in order and drops new events
 
 The runtime harness disables Desktop, Downloads, and shared temp roots and watches only its own temporary directory. The real watcher publishes create, modify, rename, and delete notifications to the production structured sink. Duplicate keys include event kind, current path, and previous path. A short debounce window can merge legitimate rapid writes. The test compares distinct paths and event types, verifies expiry, and restarts the watcher to check shutdown.
 
-FileSystemWatcher emits a warning on overflow or provider errors. The collector does not replay missed changes or reconcile directory state following overflow. The test injects an overflow exception into the production diagnostic path with the watcher running. It uses a small workload that does not deliberately overflow Windows buffers. File data stays in the local structured sink. File transport, database persistence, and dashboard rendering are outside R8.
+FileSystemWatcher emits a warning on overflow or provider errors. The collector does not replay missed changes or reconcile directory state following overflow. The test injects an overflow exception into the production diagnostic path with the watcher running. It uses a small workload that does not deliberately overflow Windows buffers. R8 verified the local sink. Prompt 21 connects observations to [shared delivery and persistence](file-telemetry.md).
 
 ## Observed host and blocker
 

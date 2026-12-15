@@ -37,7 +37,7 @@ const EventLogsPage = () => {
   const [page, setPage] = useState(1);
 
   const eventLogPath = useMemo(() => {
-    const query = new URLSearchParams({ limit: '25', page: String(page) });
+    const query = new URLSearchParams({ category: 'PROCESS', limit: '25', page: String(page) });
 
     if (endpointId) {
       query.set('endpointId', endpointId);

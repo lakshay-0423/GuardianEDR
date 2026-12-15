@@ -19,7 +19,8 @@ const projectEvent = ({ payload, endpoint, ...row }) => ({
   ...row,
   category: row.category ?? (processTypes.includes(row.eventType) ? 'PROCESS' : null),
   ingestedAt: row.createdAt,
-  ...(endpoint ? { endpoint, timestamp: row.occurredAt } : { payload }),
+  ...(endpoint && { endpoint, timestamp: row.occurredAt }),
+  ...((!endpoint || row.category === 'FILE') && { payload }),
   ...((row.category === 'PROCESS' || (row.category === null && processTypes.includes(row.eventType)))
     && { process: toProcessDetails(payload) }),
 });

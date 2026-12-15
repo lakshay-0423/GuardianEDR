@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const { execFileSync, spawn } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 const { once } = require('node:events');
-const { copyFile, mkdtemp, readFile, readdir, rm, stat } = require('node:fs/promises');
+const { appendFile, copyFile, mkdtemp, readFile, readdir, rename, rm, stat, unlink, writeFile } = require('node:fs/promises');
 const { createInterface } = require('node:readline');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
@@ -20,7 +20,8 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
   const [url] = await openFixtures(['GUARDIAN_CONNECTIVITY_TEST_DATABASE_URL']);
   prismaMigrate('deploy', url);
   const storage = await mkdtemp(path.join(tmpdir(), 'guardian-r7-'));
-  const credentialFile = path.join(storage, 'agent-credentials.dat');
+  const agentStorage = path.join(storage, 'agent-state');
+  const credentialFile = path.join(agentStorage, 'agent-credentials.dat');
   const frontend = express();
   frontend.use(express.static(path.resolve(__dirname, '../../frontend/dist')));
   frontend.get(['/login', '/events'], (_, res) => res.sendFile(path.resolve(__dirname, '../../frontend/dist/index.html')));
@@ -123,7 +124,7 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
       GUARDIAN_AGENT_Agent__StopOnInputClosed: 'true',
       GUARDIAN_AGENT_Registration__BackendBaseUrl: base,
       GUARDIAN_AGENT_Registration__AllowLoopbackHttp: 'true',
-      GUARDIAN_AGENT_Registration__CredentialDirectory: storage,
+      GUARDIAN_AGENT_Registration__CredentialDirectory: agentStorage,
       GUARDIAN_AGENT_ProcessMonitoring__Enabled: 'false',
       GUARDIAN_AGENT_FileMonitoring__Enabled: 'false',
       ...authorization,
@@ -262,6 +263,12 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
     const processOptions = {
       GUARDIAN_AGENT_ProcessMonitoring__Enabled: 'true',
       GUARDIAN_AGENT_ProcessMonitoring__ProcessNameFilter: marker,
+      GUARDIAN_AGENT_FileMonitoring__Enabled: 'true',
+      GUARDIAN_AGENT_FileMonitoring__MonitorDesktop: 'false',
+      GUARDIAN_AGENT_FileMonitoring__MonitorDownloads: 'false',
+      GUARDIAN_AGENT_FileMonitoring__MonitorTemporaryDirectory: 'false',
+      GUARDIAN_AGENT_FileMonitoring__IncludeSubdirectories: 'true',
+      GUARDIAN_AGENT_FileMonitoring__AdditionalPaths__0: storage,
     };
     await start(processOptions);
     const before = await read();
@@ -303,7 +310,7 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
       await exited;
     }
 
-    const spool = path.join(storage, 'telemetry');
+    const spool = path.join(agentStorage, 'telemetry');
     const records = async () => (await readdir(spool)).filter((name) => name.endsWith('.evt')).sort();
     await wait('initial collector records acknowledged locally', async () => (await records()).length === 0);
     unavailable = true;
@@ -325,6 +332,20 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
       if (duringOutage.exitCode === null) duringOutage.kill();
       await outageExit;
     }
+    const createdPath = path.join(storage, 'fixture-created.txt');
+    const renamedPath = path.join(storage, 'fixture-renamed.txt');
+    const fileStep = async (label, operation) => {
+      const prior = (await records()).length;
+      await operation();
+      await wait(label, async () => (await records()).length > prior);
+    };
+    await fileStep('file creation durably queued', () => writeFile(createdPath, 'synthetic fixture'));
+    await delay(1000);
+    await fileStep('file modification durably queued', () => appendFile(createdPath, '\nfixture update'));
+    await fileStep('file rename durably queued', () => rename(createdPath, renamedPath));
+    await fileStep('file deletion durably queued', () => unlink(renamedPath));
+    await delay(800);
+    pending = await records();
     assert.equal(await prisma.event.count(), 2);
     const pendingBytes = (await Promise.all(pending.map(async (name) => (await stat(path.join(spool, name))).size)))
       .reduce((sum, size) => sum + size, 0);
@@ -351,12 +372,35 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
     await wait('duplicates acknowledged and restarted spool drained', async () =>
       lostBatch.every((id) => replayed.has(id)) && (await records()).length === 0);
     const recovered = await prisma.event.findMany({ where: { endpointId: endpoint.id } });
-    assert.equal(recovered.length, 4);
-    assert.equal(new Set(recovered.map(({ producerEventId }) => producerEventId)).size, 4);
+    assert.equal(recovered.length, 2 + pending.length);
+    assert.equal(new Set(recovered.map(({ producerEventId }) => producerEventId)).size, recovered.length);
+    const files = recovered.filter(({ category }) => category === 'FILE');
+    assert.ok(files.length >= 4);
+    assert.deepEqual(new Set(recovered.filter(({ producerEventId }) => lostBatch.includes(producerEventId))
+      .map(({ category }) => category)), new Set(['PROCESS', 'FILE']));
+    for (const file of files) {
+      assert.equal(file.source, 'windows.filesystemwatcher');
+      assert.ok([createdPath, renamedPath].includes(file.payload.path), 'Unexpected observation, possibly an internal-storage feedback event');
+    }
+    assert.ok(files.some(({ eventType, payload }) => eventType === 'FILE_CREATED' && payload.path === createdPath));
+    assert.ok(files.some(({ eventType, payload }) => eventType === 'FILE_MODIFIED' && payload.path === createdPath));
+    assert.ok(files.some(({ eventType, payload }) => eventType === 'FILE_RENAMED' &&
+      payload.path === renamedPath && payload.previousPath === createdPath));
+    assert.ok(files.some(({ eventType, payload }) => eventType === 'FILE_DELETED' &&
+      payload.path === renamedPath && payload.fileSizeBytes === null));
+    const ownerFiles = await call('/api/events?category=FILE', { bearer: owner.bearer });
+    assert.equal(ownerFiles.events.length, files.length);
+    assert.ok(ownerFiles.events.every((item) => item.endpointId === endpoint.id && item.payload.path && item.ingestedAt));
+    const endpointFiles = await call(`/api/endpoints/${endpoint.id}/events`, { bearer: owner.bearer });
+    assert.equal(endpointFiles.events.filter(({ category }) => category === 'FILE').length, files.length);
+    assert.equal((await call('/api/events?category=FILE', { bearer: foreign.bearer })).events.length, 0);
     for (const name of pending) assert.ok(recovered.some(({ producerEventId }) =>
       producerEventId.replaceAll('-', '') + '.evt' === name));
     await owner.page.reload();
     await owner.page.getByText('4 events', { exact: true }).waitFor();
+    await delay(2500);
+    assert.deepEqual(await records(), []);
+    assert.equal(await prisma.event.count(), recovered.length);
     assert.equal((await call('/api/events', { bearer: foreign.bearer })).events.length, 0);
   }
   await owner.page.getByRole('button', { name: 'Sign out' }).click();

@@ -463,6 +463,49 @@ const openStream = (bearer) => request('/api/agent/heartbeat/stream', { method: 
 const newAgent = async () => (await enroll((await issue(userA)).token, inventory())).body.data;
 const readEndpoint = (id) => prisma.endpoint.findUniqueOrThrow({ where: { id } });
 
+test('file events persist immutably through both ingestion routes and owner-scoped mixed reads', async () => {
+  const fixtures = require('./fixtures/telemetry-v1.json');
+  const file = { ...fixtures.file, eventId: randomUUID() };
+  const process = { ...fixtures.process, eventId: randomUUID() };
+  const agent = await newAgent();
+  const post = (suffix, json, bearer = agent.agentToken) =>
+    request('/api/agent/events' + suffix, { method: 'POST', bearer, json });
+  assert.equal((await post('', file, userA.bearer)).status, 401);
+  const endpoint = await readEndpoint(agent.endpointId);
+  const expired = agentTokens.signAgentToken({ ...endpoint, endpointId: endpoint.id,
+    sessionId: agent.credentialSessionId, expiresIn: -1 });
+  assert.equal((await post('', file, expired)).status, 401);
+  const batch = await post('/batch', { events: [
+    file, process,
+    { ...file, eventId: randomUUID(), payload: { ...file.payload, previousPath: null } },
+    { ...file, eventId: randomUUID(), category: 'NETWORK' },
+    { ...file, eventId: randomUUID(), category: 'WINDOWS_SECURITY' },
+  ] });
+  assert.equal(batch.status, 200);
+  assert.deepEqual(batch.body.data.results.map(({ status }) => status),
+    ['accepted', 'accepted', 'rejected', 'rejected', 'rejected']);
+  const create = { ...file, eventId: randomUUID(), eventType: 'FILE_CREATED', payload: { ...file.payload, previousPath: null } };
+  const concurrent = await Promise.all(Array.from({ length: 5 }, () => post('', create)));
+  assert.deepEqual(concurrent.map(({ status }) => status).sort(), [200, 200, 200, 200, 201]);
+  const [saved] = await prisma.event.findMany({ where: { endpointId: agent.endpointId, producerEventId: file.eventId } });
+  assert.equal(saved.category, 'FILE');
+  assert.deepEqual(saved.payload, file.payload);
+  assert.ok(+saved.createdAt > +saved.occurredAt);
+  assert.equal((await post('', { ...file, payload: { ...file.payload, path: 'C:/fixture/conflict.txt' } })).status, 409);
+  assert.deepEqual(await prisma.event.findUniqueOrThrow({ where: { id: saved.id } }), saved);
+  assert.equal(await prisma.event.count({ where: { endpointId: agent.endpointId } }), 3);
+  const query = `/api/events?endpointId=${agent.endpointId}`;
+  const own = await request(query + '&category=FILE&limit=1', { bearer: userA.bearer });
+  assert.equal(own.body.data.pagination.total, 2);
+  assert.equal(own.body.data.events[0].category, 'FILE');
+  assert.ok(own.body.data.events[0].payload.path);
+  assert.equal((await request(query + '&category=PROCESS', { bearer: userA.bearer })).body.data.pagination.total, 1);
+  assert.deepEqual((await request(query, { bearer: userB.bearer })).body.data.events, []);
+  assert.equal((await request(`/api/endpoints/${agent.endpointId}/events`, { bearer: userB.bearer })).status, 404);
+  assert.equal((await manage(userA, agent.endpointId, 'revoke')).status, 200);
+  assert.equal((await post('', file)).status, 401);
+});
+
 test('batch ingestion acknowledges committed items, rejects conflicts and preserves endpoint isolation', async () => {
   const sample = { ...require('./fixtures/telemetry-v1.json').process, eventId: randomUUID() };
   const agent = await newAgent();
@@ -485,7 +528,7 @@ test('batch ingestion acknowledges committed items, rejects conflicts and preser
 
   const mixed = await post({ events: [
     sample, { ...sample, eventId: randomUUID(), schemaVersion: 99 },
-    require('./fixtures/telemetry-v1.json').file, sample,
+    { ...sample, eventId: randomUUID(), category: 'NETWORK' }, sample,
     { ...sample, eventId: randomUUID(), payload: { ...sample.payload, ownerId: userB.id } },
   ] });
   assert.equal(mixed.status, 200);
@@ -556,7 +599,7 @@ test('normalized ingestion is immutable and idempotent per authenticated endpoin
   assert.deepEqual(replay.body.data, { event: original, duplicate: true });
   const conflict = await send(agent, { ...sample, payload: { ...sample.payload, processId: 99 } });
   assert.equal(conflict.status, 409);
-  assert.equal((await send(agent, require('./fixtures/telemetry-v1.json').file)).status, 400);
+  assert.equal((await send(agent, { ...sample, eventId: randomUUID(), category: 'NETWORK' })).status, 400);
   assert.deepEqual((await prisma.event.findUniqueOrThrow({ where: { id: original.id } })).payload, sample.payload);
   assert.equal(await prisma.event.count({ where: { endpointId: agent.endpointId, producerEventId: sample.eventId } }), 1);
 

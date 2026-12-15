@@ -58,8 +58,8 @@ internal static class FileCollectorChecks
         var deleted = await WaitAsync(FileEventType.Deleted, target, renamed.Timestamp);
         if (renamed.PreviousPath != source || deleted.FileSizeBytes is not null || created.Extension != ".txt")
             throw new InvalidOperationException("File metadata differs from the collector contract.");
-        if (!log.Entries.Any(entry => entry.Contains("Renamed") && entry.Contains(source) && entry.Contains(target)))
-            throw new InvalidOperationException("The production structured sink omitted rename metadata.");
+        if (!log.Entries.Any(entry => entry.Contains("Renamed")) || log.Entries.Any(entry => entry.Contains(root)))
+            throw new InvalidOperationException("The production structured logger did not record a path-free rename diagnostic.");
         await File.WriteAllTextAsync(Path.Combine(folder, "excluded.txt"), "fixture");
         await Task.Delay(300);
         if (events.Any(item => item.FullPath.StartsWith(folder, StringComparison.OrdinalIgnoreCase)))

@@ -9,14 +9,9 @@ public sealed class StructuredFileTelemetryLogger(
 
     public void Handle(FileTelemetryEvent fileEvent)
     {
-        _logger.LogInformation(
-            "File telemetry collected. EventType: {EventType}; FullPath: {FullPath}; FileName: {FileName}; Extension: {Extension}; Timestamp: {Timestamp}; FileSizeBytes: {FileSizeBytes}; PreviousPath: {PreviousPath}",
+        _logger.LogDebug(
+            "File telemetry collected. EventType: {EventType}; HasSize: {HasSize}",
             fileEvent.EventType,
-            fileEvent.FullPath,
-            fileEvent.FileName,
-            fileEvent.Extension,
-            fileEvent.Timestamp,
-            fileEvent.FileSizeBytes,
-            fileEvent.PreviousPath);
+            fileEvent.FileSizeBytes.HasValue);
     }
 }

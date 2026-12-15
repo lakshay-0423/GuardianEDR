@@ -25,7 +25,7 @@ The [shared v1 fixtures](../backend/test/fixtures/telemetry-v1.json) document JS
 | Version 1 category | Event types | Allowed source | Production ingestion |
 |---|---|---|---|
 | `PROCESS` | `PROCESS_STARTED`, `PROCESS_TERMINATED` | `windows.wmi`, `windows.process_snapshot` | Enabled |
-| `FILE` | `FILE_CREATED`, `FILE_MODIFIED`, `FILE_DELETED`, `FILE_RENAMED` | `windows.filesystemwatcher` | Disabled |
+| `FILE` | `FILE_CREATED`, `FILE_MODIFIED`, `FILE_DELETED`, `FILE_RENAMED` | `windows.filesystemwatcher` | Enabled |
 | `NETWORK` | `NETWORK_CONNECTION_OBSERVED` | `windows.network` reserved | Disabled |
 | `WINDOWS_SECURITY` | `SECURITY_EVENT_OBSERVED` | `windows.eventlog.security` reserved | Disabled |
 

@@ -21,6 +21,7 @@ const fileFields = {
   fileSizeBytes: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).nullable(),
 };
 const filePayload = z.object({ ...fileFields, previousPath: z.null() }).strict();
+const fileDelete = z.object({ ...fileFields, fileSizeBytes: z.null(), previousPath: z.null() }).strict();
 const fileRename = z.object({ ...fileFields, previousPath: fileFields.path }).strict();
 const address = z.string().max(45).refine((value) => isIP(value) !== 0, 'Expected IP address');
 const port = z.number().int().min(0).max(65535);
@@ -51,10 +52,10 @@ const registry = new Map([[1, new Map([
     types: new Map(processTypes.map((type) => [type, processPayload(nullableText, pid)])),
   }],
   ['FILE', {
-    enabled: false, sources: ['windows.filesystemwatcher'],
+    enabled: true, sources: ['windows.filesystemwatcher'],
     types: new Map([
       ['FILE_CREATED', filePayload], ['FILE_MODIFIED', filePayload],
-      ['FILE_DELETED', filePayload], ['FILE_RENAMED', fileRename],
+      ['FILE_DELETED', fileDelete], ['FILE_RENAMED', fileRename],
     ]),
   }],
   ['NETWORK', {

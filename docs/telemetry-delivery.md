@@ -1,6 +1,6 @@
 # Durable telemetry delivery
 
-The Windows process collector submits its existing [R9 envelope](telemetry-schema.md) to a shared delivery worker. File telemetry stays local. Network and Windows Security collectors and ingestion remain disabled.
+The Windows process and file collectors submit their [R9 envelopes](telemetry-schema.md) to a shared delivery worker. [File telemetry](file-telemetry.md) excludes agent-owned storage before submission. Network and Windows Security collectors and ingestion remain disabled.
 
 ## Acceptance and storage
 

@@ -1,0 +1,29 @@
+# File event ingestion
+
+The Windows agent uses FileSystemWatcher and the existing short-window deduplicator. For each accepted observation, it maps the existing producer UUID and metadata to an R9 FILE envelope and submits it to the same bounded, DPAPI-protected R10 spool used by process events. Both categories can share a batch. File paths are observations, so the server retains them as strings and performs no filesystem operations on them.
+
+| Event type | Required path fields | Size |
+|---|---|---|
+| `FILE_CREATED`, `FILE_MODIFIED` | `path`, null `previousPath` | Observed nonnegative byte count or null |
+| `FILE_DELETED` | `path`, null `previousPath` | Null |
+| `FILE_RENAMED` | New `path` and old `previousPath` | Observed byte count or null |
+
+The v1 envelope uses category `FILE`, source `windows.filesystemwatcher`, and UTC occurrence time. Payload includes file name and extension. See the [synthetic rename fixture](../backend/test/fixtures/telemetry-v1.json). Filesystem contents and hashes are outside the collector. A stable producer ID follows a durable record across retries, renewals, and restarts. PostgreSQL reuses the endpoint/producer-ID uniqueness constraint and the original first-write payload. No migration is required.
+
+## Collection scope and internal storage
+
+Existing `FileMonitoring` enablement, Desktop, Downloads, temporary directory, additional roots, recursion, and buffer settings still apply. Default roots can expose personal path and file-name metadata to authorized endpoint owners. Review these settings before enabling collection for an account. The normal structured diagnostic omits paths, and backend errors omit payloads. The shared spool protects payloads at rest.
+
+The watcher excludes the configured agent credential directory and its descendants, including credential, temporary, and spool files. It checks both rename paths before reading size or publishing. The check uses path-segment boundaries, case-insensitive Windows comparison and resolution of existing reparse-point ancestors. Inaccessible or unresolved aliases fail closed. This is a feedback-prevention check. Concurrent alias changes, hard links, and other path representations can still affect what a watcher observes. Keep agent storage private and keep aliases to it outside configured watcher roots.
+
+## Reads and verification
+
+Both existing authenticated ingestion routes accept FILE and PROCESS. NETWORK and WINDOWS_SECURITY remain disabled. Use `GET /api/events?category=FILE` or `GET /api/endpoints/:id/events` to read file payloads as the endpoint owner. The process log page requests `category=PROCESS` so file activity is excluded before pagination. Prompt 22 owns the dedicated file dashboard.
+
+Run `node scripts/verify.cjs all` with the disposable fixture setup in [the R7 runbook](end-to-end-verification.md). The dedicated collector scenario watches a synthetic root containing the agent's internal state subtree. During a transport interruption it writes, appends to, renames, and deletes a benign text file, then restarts the actual agent before restoring delivery. The scenario checks stable queued IDs, lost-ack replay, mixed categories, path metadata, zero final active spool records, and owner isolation. Run it through `node scripts/verify.cjs collectors` with the native verification step handled according to [the collector runbook](telemetry-collectors.md).
+
+FileSystemWatcher may emit multiple callbacks for one logical operation. Deduplication can collapse rapid changes, and overflow lacks guaranteed reconciliation. High file volume shares the same memory and spool quotas with process activity. Loss before durable acceptance remains possible. TD-001 remains separate: R8 native WMI observed 0/3 short-lived starts and 0/3 short-lived stops. Delivery cannot recover observations a collector never emitted.
+
+## Observed verification
+
+The Windows run captured all four file operation types. The outage spool held seven records totaling 4,698 protected bytes, including two process events and five file observations. Each file operation reached durable acceptance within 213–217 ms of the corresponding polling wait. A mixed batch committed and survived a lost response and another agent restart. Duplicate acknowledgment drained the spool in 609 ms from the start of the final wait. The owner read the file rows from both APIs, the other account saw none, and the process page retained four process rows. No internal-storage event reached PostgreSQL, and the active spool stayed empty after the drain. The small workload snapshot measured 68.2 MB working set, 21.2 MB private memory, and 1.375 cumulative CPU seconds for the agent process.

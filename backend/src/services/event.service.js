@@ -3,9 +3,11 @@ const { Prisma } = require('@prisma/client');
 const { getDashboardEndpointFilter } = require('./endpointAccess.service');
 
 const { eventFields, projectEvent } = require('./eventProjection');
+const { processTypes } = require('../validations/telemetry.validation');
 
 const listEventLogs = async (userId, {
   endpointId,
+  category,
   eventType,
   limit,
   page,
@@ -13,6 +15,10 @@ const listEventLogs = async (userId, {
   const endpointFilter = getDashboardEndpointFilter(userId, endpointId ? { id: endpointId } : {});
   const where = {
     ...(eventType ? { eventType } : {}),
+    ...(category === 'FILE' && { category }),
+    ...(category === 'PROCESS' && {
+      OR: [{ category: 'PROCESS' }, { category: null, eventType: { in: processTypes } }],
+    }),
     endpoint: { is: endpointFilter },
   };
   const skip = (page - 1) * limit;

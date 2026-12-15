@@ -43,9 +43,7 @@ internal sealed class TelemetryDeliveryWorker : BackgroundService, ITelemetrySub
         _clock = clock;
         _options = options.Value;
         _destination = new Uri(registration.Value.BackendBaseUrl).AbsoluteUri.TrimEnd('/');
-        var credentialDirectory = configuration["Registration:CredentialDirectory"] is { Length: > 0 } configured
-            ? configured : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "GuardianEDR");
-        _directory = Path.Combine(Path.GetFullPath(credentialDirectory), "telemetry");
+        _directory = Path.Combine(AgentStoragePaths.Credentials(configuration), "telemetry");
         _queue = Channel.CreateBounded<DurableTelemetrySpool.Item>(new BoundedChannelOptions(_options.MemoryCapacity)
         { SingleReader = true, FullMode = BoundedChannelFullMode.Wait });
     }

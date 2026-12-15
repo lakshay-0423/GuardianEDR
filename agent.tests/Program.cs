@@ -20,6 +20,7 @@ if (!OperatingSystem.IsWindows())
 
 var checks = new (string Name, Func<Task> Run)[]
 {
+    ("file ingestion preserves observation identity and excludes agent storage boundaries", FileIngestionChecks.RunAsync),
     ("durable telemetry spool protects records and recovers across reopen", DurableDeliveryChecks.SpoolAsync),
     ("batch acknowledgments reject miscorrelation and preserve partial results", DurableDeliveryChecks.AcknowledgmentsAsync),
     ("telemetry matches shared fixtures and keeps identity through retry and renewed credentials", TelemetryChecks.RunAsync),

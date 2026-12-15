@@ -20,6 +20,7 @@ public sealed class FileSystemWatcherMonitor(
     private bool _isStarted;
 
     public event EventHandler<FileTelemetryEvent>? FileEventReceived;
+    internal FileTelemetryExclusions? Exclusions { get; init; }
 
     public void Start()
     {
@@ -92,9 +93,10 @@ public sealed class FileSystemWatcherMonitor(
 
     private void StartWatcher(string path)
     {
+        if (Exclusions?.Contains(path) == true) return;
         if (!Directory.Exists(path))
         {
-            _logger.LogWarning("Configured file monitoring path is unavailable. Path: {Path}", path);
+            _logger.LogWarning("A configured file monitoring root is unavailable.");
             return;
         }
 
@@ -127,8 +129,7 @@ public sealed class FileSystemWatcherMonitor(
         {
             watcher?.Dispose();
             _logger.LogWarning(
-                "Configured file monitoring path could not be watched. Path: {Path}; ErrorType: {ErrorType}",
-                path,
+                "A configured file monitoring root could not be watched. ErrorType: {ErrorType}",
                 exception.GetType().Name);
         }
     }
@@ -156,7 +157,8 @@ public sealed class FileSystemWatcherMonitor(
 
     private void HandleFileEvent(FileEventType eventType, string fullPath, string? previousPath)
     {
-        if (string.IsNullOrWhiteSpace(fullPath))
+        if (string.IsNullOrWhiteSpace(fullPath) || Exclusions?.Contains(fullPath) == true ||
+            (previousPath is not null && Exclusions?.Contains(previousPath) == true))
         {
             return;
         }
