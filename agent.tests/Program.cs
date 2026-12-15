@@ -20,6 +20,8 @@ if (!OperatingSystem.IsWindows())
 
 var checks = new (string Name, Func<Task> Run)[]
 {
+    ("process queue drops new events at capacity and supports cancellation", ProcessCollectorChecks.QueueAsync),
+    ("WMI termination correlates missing names while preserving the fixture filter", ProcessCollectorChecks.TerminationCorrelationAsync),
     ("environment binding and HTTPS policy", CheckConfiguration),
     ("missing and malformed secrets stop startup before inventory collection", CheckMissingToken),
     ("rejected enrollment stops startup without persisting credentials", CheckRejection),
@@ -39,6 +41,11 @@ var checks = new (string Name, Func<Task> Run)[]
     ("heartbeat worker recovers from outage and renewal with fresh, sequential requests", HeartbeatChecks.RecoveryAsync),
     ("heartbeat worker fails closed when renewal is revoked", HeartbeatChecks.RevocationAsync),
 };
+if (Environment.GetEnvironmentVariable("GUARDIAN_WINDOWS_COLLECTOR_TESTS") == "1")
+    checks = [.. checks,
+        ("file collector delivers real Windows notifications to its structured sink", FileCollectorChecks.RunAsync),
+        ("process snapshot fallback observes real Windows fixtures after simulated WMI failure", ProcessCollectorChecks.FallbackAsync),
+        ("WMI process tracing observes real Windows fixture start and termination", ProcessCollectorChecks.WmiAsync)];
 if (args is ["--list"])
 {
     foreach (var check in checks) Console.WriteLine(check.Name);

@@ -13,7 +13,7 @@ const run = (label, executable, args, cwd = root, extra = {}) => {
   const result = spawnSync(executable, args, { cwd, stdio: 'inherit', env: { ...process.env, ...extra }, timeout: 240000 });
   const status = result.status ?? 1;
   console.log(`[${label}] exit ${status} in ${Date.now() - start}ms`);
-  if (status) throw new Error(`${label} failed`);
+  if (status) throw Object.assign(new Error(`${label} failed`), { exitCode: status });
 };
 const node = (label, args, cwd, env) => run(label, process.execPath, args, cwd, env);
 const npm = (label, args, cwd, env) => windows
@@ -38,13 +38,21 @@ const buildFrontend = () => {
 };
 const unit = () => npm('Backend unit', ['test'], backend);
 const frontendTests = () => npm('Frontend logic and components', ['test'], frontend);
+const agentProject = 'agent.tests/Guardian.Agent.EnrollmentTests.csproj';
+const buildAgent = () => {
+  run('Agent restore', 'dotnet', ['restore', agentProject]);
+  run('Agent build', 'dotnet', ['build', agentProject, '--no-restore']);
+};
 const agent = () => {
   if (!windows) throw new Error('Windows is required for the real DPAPI checks');
-  const project = 'agent.tests/Guardian.Agent.EnrollmentTests.csproj';
-  run('Agent restore', 'dotnet', ['restore', project]);
-  run('Agent build', 'dotnet', ['build', project, '--no-restore']);
-  run('Agent tests (Windows DPAPI)', 'dotnet', ['run', '--project', project, '--no-build']);
+  buildAgent();
+  run('Agent tests (Windows DPAPI)', 'dotnet', ['run', '--project', agentProject, '--no-build'], root,
+    { GUARDIAN_WINDOWS_COLLECTOR_TESTS: '0' });
 };
+const collectorAgent = (label, filter) =>
+  run(label, 'dotnet', ['run', '--project', 'agent.tests', '--no-build', '--', '--filter', filter],
+    root, { GUARDIAN_WINDOWS_COLLECTOR_TESTS: '1' });
+const nativeWmi = () => collectorAgent('Native WMI process tracing', 'WMI process tracing');
 const integration = async (commands) => {
   const { provisionFixtures } = require('../backend/test/provisionFixtures');
   for (const [label, script, variables] of commands) {
@@ -57,6 +65,7 @@ const rest = ['REST authorization', 'test:authorization', ['GUARDIAN_AUTHORIZATI
 const socket = ['WebSockets and populated session upgrade', 'test:websocket', ['GUARDIAN_SOCKET_TEST_DATABASE_URL', 'GUARDIAN_SOCKET_UPGRADE_DATABASE_URL']];
 const browser = ['Real Chromium dashboard', 'test:browser', ['GUARDIAN_BROWSER_TEST_DATABASE_URL']];
 const connectivity = ['Windows agent end-to-end', 'test:connectivity', ['GUARDIAN_CONNECTIVITY_TEST_DATABASE_URL']];
+const collectors = ['Windows collector delivery', 'test:collectors', ['GUARDIAN_CONNECTIVITY_TEST_DATABASE_URL']];
 const modes = {
   fast: () => { unit(); frontendTests(); },
   unit,
@@ -71,9 +80,22 @@ const modes = {
     buildBackend(); buildFrontend(); agent();
     await integration([connectivity]);
   },
+  collectors: async () => {
+    if (!windows) throw new Error('Collector verification requires Windows');
+    buildBackend(); buildFrontend(); agent();
+    collectorAgent('Real file watcher', 'file collector');
+    collectorAgent('Real process snapshot fallback', 'process snapshot fallback');
+    await integration([collectors]);
+    nativeWmi();
+  },
+  'collectors:wmi': () => {
+    if (!windows) throw new Error('Native WMI verification requires Windows');
+    buildAgent();
+    nativeWmi();
+  },
   server: async () => { buildBackend(); unit(); await integration([enrollment, rest, socket]); },
   all: async () => {
-    if (!windows) throw new Error('Complete verification requires Windows. Use server, frontend and browser separately on Linux.');
+    if (!windows) throw new Error('The general regression suite requires Windows. Use server, frontend and browser separately on Linux.');
     buildBackend(); unit(); frontendTests(); buildFrontend(); agent();
     await integration([enrollment, rest, socket, browser]);
   },
@@ -85,5 +107,5 @@ Promise.resolve().then(() => {
   return modes[action]();
 }).catch((error) => {
   console.error(error.message);
-  process.exitCode = 1;
+  process.exitCode = error.exitCode ?? 1;
 });

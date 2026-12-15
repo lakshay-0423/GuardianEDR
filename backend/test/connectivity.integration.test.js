@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 const { once } = require('node:events');
-const { mkdtemp, readFile, rm, stat } = require('node:fs/promises');
+const { copyFile, mkdtemp, readFile, rm, stat } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
@@ -12,7 +12,7 @@ const { chromium } = require('../../frontend/node_modules/playwright');
 const { closeHttp, configureFixture, loopbackServer } = require('./httpFixture');
 const { openFixtures, prismaMigrate } = require('./disposableDatabase');
 
-test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 280000 }, async (t) => {
+test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 340000 }, async (t) => {
   assert.equal(process.platform, 'win32');
   const exe = path.resolve(__dirname, '../../agent/bin/Debug/net8.0-windows/Guardian.Agent.exe');
   assert.ok((await stat(exe)).isFile());
@@ -22,7 +22,7 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 2800
   const credentialFile = path.join(storage, 'agent-credentials.dat');
   const frontend = express();
   frontend.use(express.static(path.resolve(__dirname, '../../frontend/dist')));
-  frontend.get('/login', (_, res) => res.sendFile(path.resolve(__dirname, '../../frontend/dist/index.html')));
+  frontend.get(['/login', '/events'], (_, res) => res.sendFile(path.resolve(__dirname, '../../frontend/dist/index.html')));
   let app, browser, prisma, ws, server, agent, latestAgentBearer;
   let unavailable = false;
   const requests = [];
@@ -228,6 +228,45 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 2800
   assert.equal(await prisma.agentSession.count({ where: { endpointId: endpoint.id, revokedAt: null } }), 1);
   await call('/api/agent/heartbeat', { bearer: priorBearer, body: {}, status: 401 });
   assert.equal(foreign.messages.some((message) => message.endpointId === endpoint.id), false);
+  if (process.env.GUARDIAN_COLLECTOR_FIXTURE === '1') {
+    assert.equal((await stop())[0], 0);
+    const marker = `guardianfixture${randomUUID().replaceAll('-', '').slice(0, 12)}`;
+    const image = path.join(storage, `${marker}.exe`);
+    await copyFile(path.join(process.env.SystemRoot, 'System32', 'cmd.exe'), image);
+    await start({
+      GUARDIAN_AGENT_ProcessMonitoring__Enabled: 'true',
+      GUARDIAN_AGENT_ProcessMonitoring__ProcessNameFilter: marker,
+    });
+    const before = await read();
+    await wait('collector worker heartbeat', async () => +(await read()).heartbeatReceivedAt > +before.heartbeatReceivedAt);
+    const child = spawn(image, ['/d', '/c', 'pause'], { stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true });
+    child.stdin.on('error', () => {});
+    const exited = once(child, 'exit');
+    await once(child, 'spawn');
+    const find = async (eventType) => (await prisma.event.findMany({ where: { endpointId: endpoint.id, eventType } }))
+      .find((event) => event.payload.processId === child.pid);
+    try {
+      const startEvent = await wait('fixture process start persisted', () => find('PROCESS_STARTED'));
+      assert.match(startEvent.payload.processName, new RegExp(`^${marker}(?:\\.exe)?$`, 'i'));
+      if (startEvent.payload.parentProcessId !== null) assert.equal(startEvent.payload.parentProcessId, process.pid);
+      assert.ok(startEvent.occurredAt <= new Date());
+      child.stdin.end('\r\n');
+      assert.equal((await exited)[0], 0);
+      await wait('fixture process termination persisted', () => find('PROCESS_TERMINATED'));
+      assert.equal(await prisma.event.count(), 2);
+      await owner.page.getByRole('link', { name: /Event logs/ }).click();
+      for (const eventType of ['PROCESS_STARTED', 'PROCESS_TERMINATED']) {
+        await owner.page.getByLabel('Event type').selectOption(eventType);
+        await owner.page.getByText(new RegExp(marker, 'i')).first().waitFor();
+      }
+      await foreign.page.getByRole('link', { name: /Event logs/ }).click();
+      await foreign.page.getByText('No matching events').waitFor();
+      assert.equal((await call('/api/events', { bearer: foreign.bearer })).events.length, 0);
+    } finally {
+      if (child.exitCode === null) child.kill();
+      await exited;
+    }
+  }
   await owner.page.getByRole('button', { name: 'Sign out' }).click();
   await owner.page.getByRole('button', { name: 'Sign in' }).waitFor();
   await foreign.page.getByText('Realtime connected', { exact: true }).waitFor();

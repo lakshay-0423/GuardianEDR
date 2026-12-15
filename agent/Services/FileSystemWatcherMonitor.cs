@@ -145,14 +145,14 @@ public sealed class FileSystemWatcherMonitor(
     private void OnRenamed(object sender, RenamedEventArgs eventArgs) =>
         HandleFileEvent(FileEventType.Renamed, eventArgs.FullPath, eventArgs.OldFullPath);
 
-    private void OnError(object sender, ErrorEventArgs eventArgs)
-    {
-        var exception = eventArgs.GetException();
+    private void OnError(object sender, ErrorEventArgs eventArgs) =>
+        ReportWatcherError(eventArgs.GetException());
+
+    internal void ReportWatcherError(Exception exception) =>
         _logger.LogWarning(
             "File monitoring watcher reported an error. ErrorType: {ErrorType}; IsBufferOverflow: {IsBufferOverflow}",
             exception.GetType().Name,
             exception is InternalBufferOverflowException);
-    }
 
     private void HandleFileEvent(FileEventType eventType, string fullPath, string? previousPath)
     {
