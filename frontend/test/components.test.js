@@ -4,7 +4,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createServer } from 'vite';
 
-let server, App, AuthContext, TopNavigation, FileEventCells, NetworkEventCells;
+let server, App, AuthContext, TopNavigation, FileEventCells, NetworkEventCells, SecurityEventCells;
 before(async () => {
   server = await createServer({ server: { middlewareMode: true, watch: null, ws: false }, appType: 'custom' });
   ({ default: App } = await server.ssrLoadModule('/src/App.jsx'));
@@ -12,6 +12,20 @@ before(async () => {
   ({ default: TopNavigation } = await server.ssrLoadModule('/src/components/TopNavigation.jsx'));
   ({ default: FileEventCells } = await server.ssrLoadModule('/src/components/FileEventCells.jsx'));
   ({ default: NetworkEventCells } = await server.ssrLoadModule('/src/components/NetworkEventCells.jsx'));
+  ({ default: SecurityEventCells } = await server.ssrLoadModule('/src/components/SecurityEventCells.jsx'));
+});
+
+test('Security rows render audit metadata, UTC times and long record IDs without executing markup', () => {
+  const html = renderToStaticMarkup(createElement(SecurityEventCells, { event: {
+    id: 'synthetic-db-id', producerEventId: 'synthetic-producer-id', category: 'WINDOWS_SECURITY',
+    occurredAt: '2025-01-02T03:04:05Z', ingestedAt: '2025-01-02T03:04:07Z',
+    payload: { eventId: 4688, eventVersion: 0, recordId: '18446744073709551615', processId: 42,
+      processName: '<fixture data-x>', parentProcessId: 12, parentProcessName: null, observedAt: '2025-01-02T03:04:06Z' },
+  } }));
+  for (const value of ['4688', 'Version 0', 'PID 42', 'PID 12', 'Unavailable', '18446744073709551615',
+    '&lt;fixture data-x&gt;', '2025-01-02T03:04:05.000Z', '2025-01-02T03:04:06.000Z', '2025-01-02T03:04:07.000Z'])
+    assert.ok(html.includes(value), value);
+  assert.doesNotMatch(html, /<fixture|href=/);
 });
 
 test('network rows show address families, observation semantics and escaped normalized details', () => {

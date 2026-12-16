@@ -1,8 +1,4 @@
-import { display } from './eventPresentation';
-
-const utc = (value) => value && Number.isFinite(Date.parse(value))
-  ? new Date(value).toISOString()
-  : 'Unavailable';
+import { display, utc } from './eventPresentation';
 
 const EventDetails = ({ event, fields }) => (
   <details className="event-details">

@@ -12,6 +12,7 @@ const eventLogQuerySchema = z.object({
   eventType: z.enum([...processTypes, ...fileTypes, ...networkTypes, ...securityTypes]).optional(),
   protocol: z.enum(['TCP', 'UDP']).optional(),
   observationKind: z.enum(['TCP_LISTENER', 'TCP_CONNECTION', 'UDP_ENDPOINT']).optional(),
+  eventVersion: z.enum(['0', '1', '2']).transform(Number).optional(),
   from: instant.optional(),
   to: instant.optional(),
   limit: z.coerce.number().int().min(1).max(100).default(25),
@@ -21,6 +22,8 @@ const eventLogQuerySchema = z.object({
     categoryTypes[category].includes(eventType),
   { path: ['eventType'], message: 'Event type must match category' })
   .refine(({ category, protocol, observationKind }) => category === 'NETWORK' || (!protocol && !observationKind),
-    { path: ['category'], message: 'Network filters require the NETWORK category' });
+    { path: ['category'], message: 'Network filters require the NETWORK category' })
+  .refine(({ category, eventVersion }) => category === 'WINDOWS_SECURITY' || eventVersion === undefined,
+    { path: ['category'], message: 'Event version requires the WINDOWS_SECURITY category' });
 
 module.exports = { eventLogQuerySchema };

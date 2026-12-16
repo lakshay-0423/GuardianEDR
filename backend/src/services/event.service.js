@@ -11,6 +11,7 @@ const listEventLogs = async (userId, {
   eventType,
   protocol,
   observationKind,
+  eventVersion,
   from,
   to,
   limit,
@@ -27,6 +28,7 @@ const listEventLogs = async (userId, {
     AND: [
       ...(protocol ? [{ payload: { path: ['protocol'], equals: protocol } }] : []),
       ...(observationKind ? [{ payload: { path: ['observationKind'], equals: observationKind } }] : []),
+      ...(eventVersion === undefined ? [] : [{ payload: { path: ['eventVersion'], equals: eventVersion } }]),
     ],
     endpoint: { is: endpointFilter },
   };

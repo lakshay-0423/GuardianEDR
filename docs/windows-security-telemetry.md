@@ -17,3 +17,13 @@ On Windows build 26300 with .NET 8.0.29, the elevated standalone test received a
 The mixed outage spool held nine records totaling 6,086 protected bytes. The outage agent sample showed 1.66 seconds of cumulative CPU time, about 71.5 MiB working set and 22.8 MiB private memory. The final duplicate acknowledgment and empty spool were observed in 4.267 seconds, including fixture startup. The standalone observation delay was 669 ms with zero parser rejections and zero busy drops. These are controlled fixture measurements. The audit window was verified as **No Auditing → Success → No Auditing**.
 
 TD-009 limits coverage to event 4688. TD-010 tracks the lack of historical replay and persistent bookmarks. TD-011 tracks dependency on the effective audit policy and channel permissions. Producer-ID idempotency does not deduplicate independently emitted observations of the same source record. TD-001 remains unchanged for short-lived WMI process events.
+
+## Security events dashboard
+
+Open **Security events** at `/events/security`. Event 4688 is labeled **Process creation audit**. The table shows local occurrence time, endpoint, Windows event ID and version, executable basename and PID, and available creator metadata. The details panel shows Windows provider and channel, the exact decimal record ID, producer and database IDs, and occurrence, observation and ingestion as separate UTC timestamps. Missing fields display as unavailable. Metadata is plain text and there are no executable links.
+
+Filters apply on the server for endpoint, canonical event type, version 0–2, and occurrence time. The start is inclusive and the end is exclusive. Pages contain up to 25 events sorted by descending occurrence time and database ID. Owner-scoped rows and counts share the same predicates, including the parameterized JSON version filter. Broad or deep queries can require more work as history grows. This change introduces no index or migration.
+
+Use **Refresh** to reload the selected page. The button is disabled while loading, and leaving the view cancels pending requests. Session changes clear rows and details. The existing authenticated connection indicator remains visible. Empty results can reflect audit policy, channel access, collection gaps, or filters.
+
+The Chromium fixture used by `node scripts/verify.cjs security:ingestion` opens the Security view with native agent events. Synthetic rows exercise pagination, version zero, missing creator metadata, 64-bit record ID rendering and inert markup. The fixture also tests foreign-account isolation and session switching across the shared investigation views.

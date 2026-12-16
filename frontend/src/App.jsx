@@ -6,7 +6,9 @@ import DashboardPage from './pages/DashboardPage';
 import EventLogsPage from './pages/EventLogsPage';
 import LoginPage from './pages/LoginPage';
 
-const eventCategories = new Map([['/events', 'PROCESS'], ['/events/files', 'FILE'], ['/events/network', 'NETWORK']]);
+const eventCategories = new Map([
+  ['/events', 'PROCESS'], ['/events/files', 'FILE'], ['/events/network', 'NETWORK'], ['/events/security', 'WINDOWS_SECURITY'],
+]);
 
 const App = () => {
   const { isAuthenticated, isReady, user } = useAuth();

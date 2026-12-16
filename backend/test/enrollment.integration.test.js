@@ -634,6 +634,22 @@ test('Security events support all versions, immutable replay and owner-scoped fo
   const owned = await request(query, { bearer: userA.bearer });
   assert.equal(owned.body.data.pagination.total, 3);
   assert.deepEqual(owned.body.data.events.find(({ id }) => id === saved.id).payload, event.payload);
+  const filtered = (queryString, bearer = userA.bearer) => request(queryString, { bearer });
+  const versionQuery = query + '&eventVersion=0&from=2025-01-02T03:04:05.123Z&to=2025-01-02T03:04:06Z';
+  const selected = (await filtered(versionQuery)).body.data;
+  assert.equal(selected.pagination.total, 1);
+  assert.equal(selected.events[0].payload.recordId, '18446744073709551615');
+  assert.equal((await filtered(versionQuery, userB.bearer)).body.data.pagination.total, 0);
+  assert.equal((await filtered(query + '&eventVersion=0&to=2025-01-02T03:04:05.123Z')).body.data.pagination.total, 0);
+  const page1 = (await filtered(query + '&limit=1&page=1')).body.data;
+  const page2 = (await filtered(query + '&limit=1&page=2')).body.data;
+  assert.equal(page1.pagination.totalPages, 3);
+  assert.equal(page2.pagination.total, 3);
+  assert.notEqual(page1.events[0].id, page2.events[0].id);
+  assert.equal((await filtered(query + '&limit=1&page=1')).body.data.events[0].id, page1.events[0].id);
+  for (const args of ['&eventVersion=3', '&eventVersion=00', '&eventVersion=0&eventVersion=1', '&limit=101', '&page=0', '&from=bad'])
+    assert.equal((await filtered(query + args)).status, 400);
+  assert.equal((await filtered('/api/events?category=PROCESS&eventVersion=0')).status, 400);
   assert.equal((await request(query, { bearer: userB.bearer })).body.data.pagination.total, 0);
   const ownerless = await prisma.endpoint.create({ data: asEndpoint(inventory()) });
   await prisma.event.create({ data: { endpointId: ownerless.id, schemaVersion: 1, producerEventId: event.eventId,

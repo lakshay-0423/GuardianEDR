@@ -55,6 +55,7 @@ See [Windows collector verification](docs/telemetry-collectors.md) for the proce
 See [Windows network collector](docs/network-collector.md) for setup, observation semantics, and the standalone loopback verification.
 See [Network telemetry ingestion](docs/network-telemetry.md) for shared delivery, owner-scoped APIs, and outage verification.
 See [Windows Security telemetry](docs/windows-security-telemetry.md) for opt-in process audit collection, durable ingestion, and verification.
+Open **Security events** in the dashboard to investigate authorized Windows process creation audits.
 See [Versioned telemetry schema](docs/telemetry-schema.md) for the ingestion contract and rollout behavior.
 See [Durable telemetry delivery](docs/telemetry-delivery.md) for batching, protected spooling, and recovery.
 See [File event ingestion](docs/file-telemetry.md) for watcher scope, internal exclusions, and owner-scoped reads.

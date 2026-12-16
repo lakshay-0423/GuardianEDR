@@ -24,7 +24,8 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
   const credentialFile = path.join(agentStorage, 'agent-credentials.dat');
   const frontend = express();
   frontend.use(express.static(path.resolve(__dirname, '../../frontend/dist')));
-  frontend.get(['/login', '/events', '/events/files', '/events/network'], (_, res) => res.sendFile(path.resolve(__dirname, '../../frontend/dist/index.html')));
+  frontend.get(['/login', '/events', '/events/files', '/events/network', '/events/security'],
+    (_, res) => res.sendFile(path.resolve(__dirname, '../../frontend/dist/index.html')));
   let app, browser, prisma, ws, server, agent, latestAgentBearer;
   let unavailable = false;
   let loseNextBatch = false;
@@ -628,6 +629,54 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
       await details.getByText('Ingested (UTC)', { exact: true }).waitFor();
       t.diagnostic('Chromium verified real IPv4 and IPv6 listeners, synthetic UDP, filters, pagination, and cross-category navigation');
     }
+    if (securityFixture) {
+      const page = owner.page;
+      await page.getByRole('link', { name: 'Security events' }).click();
+      await page.getByText('2 events', { exact: true }).waitFor();
+      const table = page.getByRole('table');
+      const audit = recovered.find(({ category }) => category === 'WINDOWS_SECURITY');
+      const row = table.getByRole('row').filter({ hasText: `PID ${audit.payload.processId}` });
+      await row.getByRole('cell', { name: 'Process creation audit', exact: true }).waitFor();
+      await row.locator('td > strong').filter({ hasText: /^4688$/ }).waitFor();
+      await row.locator('td > strong').filter({ hasText: new RegExp(`^${marker}\\.exe$`, 'i') }).waitFor();
+      await row.locator('summary').click();
+      const details = row.locator('details[open]');
+      for (const value of [audit.producerEventId, audit.payload.recordId, 'Occurred (UTC)', 'Observed by agent (UTC)', 'Ingested (UTC)'])
+        await details.getByText(value, { exact: true }).first().waitFor();
+      await page.getByRole('combobox').filter({
+        has: page.getByRole('option', { name: 'All endpoints', exact: true }),
+      }).selectOption(endpoint.id);
+      await page.getByLabel('Event type').selectOption('SECURITY_EVENT_OBSERVED');
+      await page.getByLabel('Windows event version').selectOption('0');
+      await page.getByText('No matching events', { exact: true }).waitFor();
+      await page.getByRole('button', { name: 'Reset filters' }).click();
+      await page.getByText('2 events', { exact: true }).waitFor();
+      await page.route('**/api/events?category=WINDOWS_SECURITY**', (route) =>
+        route.fulfill({ status: 503, contentType: 'application/json', body: '{}' }), { times: 1 });
+      await page.getByRole('button', { name: 'Refresh' }).click();
+      await page.getByRole('alert').getByText(/Unable to load event logs/).waitFor();
+      const inertName = '<fixture data-security-fixture>';
+      await prisma.event.createMany({ data: Array.from({ length: 24 }, () => ({
+        endpointId: endpoint.id, category: audit.category, schemaVersion: 1, producerEventId: randomUUID(),
+        eventType: audit.eventType, source: audit.source,
+        payload: { ...audit.payload, eventVersion: 0, processName: inertName, parentProcessId: null,
+          parentProcessName: null, recordId: '18446744073709551615' },
+      })) });
+      await page.getByRole('button', { name: 'Try again' }).click();
+      await page.getByText('26 events', { exact: true }).waitFor();
+      await page.getByRole('button', { name: 'Next' }).click();
+      await page.getByText('Page 2 of 2', { exact: true }).waitFor();
+      await page.getByLabel('Windows event version').selectOption('0');
+      await page.getByText('24 events', { exact: true }).waitFor();
+      await page.getByText('Page 1 of 1', { exact: true }).waitFor();
+      await table.locator('td > strong').filter({ hasText: inertName }).first().waitFor();
+      assert.equal(await page.locator('[data-security-fixture]').count(), 0);
+      await table.locator('summary').first().click();
+      await table.locator('details[open]').getByText('18446744073709551615', { exact: true }).waitFor();
+      await foreign.page.getByRole('link', { name: 'Security events' }).click();
+      await foreign.page.getByText('No Security events received', { exact: true }).waitFor();
+      t.diagnostic('Chromium verified native 4688, Security details and filters, synthetic pagination and record precision, and foreign isolation');
+    }
   }
   await owner.page.getByRole('button', { name: 'Sign out' }).click();
   await owner.page.getByRole('button', { name: 'Sign in' }).waitFor();
@@ -641,6 +690,11 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
     if (process.env.GUARDIAN_NETWORK_FIXTURE === '1') {
       await owner.page.getByRole('link', { name: 'Network events' }).click();
       await owner.page.getByText('No network events received', { exact: true }).waitFor();
+      assert.equal(await owner.page.locator('details[open], table').count(), 0);
+    }
+    if (process.env.GUARDIAN_SECURITY_FIXTURE === '1') {
+      await owner.page.getByRole('link', { name: 'Security events' }).click();
+      await owner.page.getByText('No Security events received', { exact: true }).waitFor();
       assert.equal(await owner.page.locator('details[open], table').count(), 0);
     }
   }
