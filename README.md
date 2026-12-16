@@ -6,7 +6,7 @@ Guardian EDR is an endpoint detection and response platform with a Node.js API, 
 
 - `backend/` — Express API, Prisma schema, PostgreSQL migrations, and WebSocket server.
 - `frontend/` — Vite and React dashboard.
-- `agent/` — Windows .NET endpoint agent, enrollment, heartbeat, and process and file collectors.
+- `agent/` — Windows .NET endpoint agent, enrollment, heartbeat, process and file collectors, and opt-in local network observations.
 
 ## Local development
 
@@ -52,6 +52,7 @@ See [Endpoint heartbeat reliability](docs/heartbeat.md) for the heartbeat API,
 state migration, agent retry behavior, and dashboard connectivity and containment.
 See [Windows agent end-to-end verification](docs/end-to-end-verification.md) for the isolated connectivity suite.
 See [Windows collector verification](docs/telemetry-collectors.md) for the process and file runtime checks.
+See [Windows network collector](docs/network-collector.md) for setup, observation semantics, and the standalone loopback verification.
 See [Versioned telemetry schema](docs/telemetry-schema.md) for the ingestion contract and rollout behavior.
 See [Durable telemetry delivery](docs/telemetry-delivery.md) for batching, protected spooling, and recovery.
 See [File event ingestion](docs/file-telemetry.md) for watcher scope, internal exclusions, and owner-scoped reads.

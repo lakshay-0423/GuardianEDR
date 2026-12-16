@@ -23,7 +23,7 @@ const fileFields = {
 const filePayload = z.object({ ...fileFields, previousPath: z.null() }).strict();
 const fileDelete = z.object({ ...fileFields, fileSizeBytes: z.null(), previousPath: z.null() }).strict();
 const fileRename = z.object({ ...fileFields, previousPath: fileFields.path }).strict();
-const address = z.string().max(45).refine((value) => isIP(value) !== 0, 'Expected IP address');
+const address = z.string().max(64).refine((value) => isIP(value) !== 0, 'Expected IP address');
 const port = z.number().int().min(0).max(65535);
 const networkPayload = z.object({
   localAddress: address,
@@ -33,6 +33,11 @@ const networkPayload = z.object({
   protocol: z.enum(['TCP', 'UDP']),
   direction: z.enum(['INBOUND', 'OUTBOUND']).nullable(),
   processId: pid.nullable(),
+  observationKind: z.enum(['TCP_LISTENER', 'TCP_CONNECTION', 'UDP_ENDPOINT']).optional(),
+  state: z.enum(['Closed', 'Listen', 'SynSent', 'SynReceived', 'Established', 'FinWait1', 'FinWait2',
+    'CloseWait', 'Closing', 'LastAck', 'TimeWait', 'DeleteTcb']).nullable().optional(),
+  processName: nullableText(255).optional(),
+  addressFamily: z.enum(['IPv4', 'IPv6']).optional(),
 }).strict();
 const securityPayload = z.object({
   channel: z.literal('Security'),

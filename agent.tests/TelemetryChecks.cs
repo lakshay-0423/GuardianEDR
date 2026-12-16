@@ -46,6 +46,13 @@ internal static class TelemetryChecks
         Require(serialized["eventId"]!.GetValue<Guid>() == file.ProducerEventId, "File mapping lost the original ID.");
         serialized["eventId"] = fixture["file"]!["eventId"]!.DeepClone();
         Require(JsonNode.DeepEquals(serialized, fixture["file"]), "The file wire JSON differs from the shared fixture.");
+        var network = TelemetryMapping.FromNetwork(timestamp,
+            new("fe80::1%12", 5353, null, null, "UDP", null, 42, "UDP_ENDPOINT", null, null, "IPv6"));
+        serialized = JsonSerializer.SerializeToNode(network, new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+        Require(serialized["eventId"]!.GetValue<Guid>() == network.EventId && network.EventId != Guid.Empty,
+            "Network serialization lost the producer ID.");
+        serialized["eventId"] = fixture["network"]!["eventId"]!.DeepClone();
+        Require(JsonNode.DeepEquals(serialized, fixture["network"]), "The network wire JSON differs from the shared fixture.");
     }
 
     private static void Require(bool condition, string message)

@@ -24,8 +24,16 @@ public sealed record TelemetryEnvelope<TPayload>(
 
 public sealed record FileEventPayload(string Path, string FileName, string Extension, long? FileSizeBytes, string? PreviousPath);
 
+public sealed record NetworkEventPayload(string LocalAddress, int LocalPort, string? RemoteAddress, int? RemotePort,
+    string Protocol, string? Direction, int? ProcessId, string ObservationKind, string? State, string? ProcessName,
+    string AddressFamily);
+
 internal static class TelemetryMapping
 {
+    public static TelemetryEnvelope<NetworkEventPayload> FromNetwork(DateTimeOffset timestamp, NetworkEventPayload payload) =>
+        new(Guid.NewGuid(), 1, TelemetryCategory.NETWORK, TelemetryEventType.NETWORK_CONNECTION_OBSERVED,
+            "windows.network", WireTime(timestamp), payload);
+
     public static TelemetryEnvelope<ProcessEventPayload> FromProcess(ProcessTelemetryEvent item) =>
         new(item.ProducerEventId, 1, TelemetryCategory.PROCESS, item.EventType switch
         {

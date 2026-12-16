@@ -93,6 +93,11 @@ const modes = {
     buildAgent();
     nativeWmi();
   },
+  'network:collector': () => {
+    if (!windows) throw new Error('Native network verification requires Windows');
+    buildAgent();
+    collectorAgent('Native Windows network collector', 'network collector');
+  },
   server: async () => { buildBackend(); unit(); await integration([enrollment, rest, socket]); },
   all: async () => {
     if (!windows) throw new Error('The general regression suite requires Windows. Use server, frontend and browser separately on Linux.');

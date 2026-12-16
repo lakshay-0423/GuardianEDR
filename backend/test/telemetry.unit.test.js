@@ -1,10 +1,10 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { agentTelemetrySchema, normalizedSchema } = require('../src/validations/telemetry.validation');
-const { process: event, file } = require('./fixtures/telemetry-v1.json');
+const { process: event, file, network } = require('./fixtures/telemetry-v1.json');
 
 test('v1 accepts shared C# contracts and validates provisional families without enabling ingestion', () => {
-  const network = {
+  const legacyNetwork = {
     ...event, category: 'NETWORK', eventType: 'NETWORK_CONNECTION_OBSERVED', source: 'windows.network',
     payload: { localAddress: '::1', localPort: 0, remoteAddress: null, remotePort: null,
       protocol: 'TCP', direction: null, processId: null },
@@ -16,7 +16,7 @@ test('v1 accepts shared C# contracts and validates provisional families without 
   const synthetic = normalizedSchema(false);
   assert.equal(agentTelemetrySchema.parse(event).occurredAt.toISOString(), event.occurredAt);
   assert.deepEqual(agentTelemetrySchema.parse(file).payload, file.payload);
-  for (const candidate of [network, security]) {
+  for (const candidate of [network, legacyNetwork, security]) {
     assert.deepEqual(synthetic.parse(candidate).payload, candidate.payload);
     assert.equal(agentTelemetrySchema.safeParse(candidate).success, false);
   }

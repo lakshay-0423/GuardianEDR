@@ -55,6 +55,17 @@ builder.Services
     .ValidateDataAnnotations()
     .ValidateOnStart();
 
+builder.Services.AddOptions<NetworkMonitoringOptions>()
+    .Bind(builder.Configuration.GetSection(NetworkMonitoringOptions.SectionName))
+    .ValidateDataAnnotations()
+    .Validate(options => !options.Enabled || ((options.IncludeTcp || options.IncludeUdp)
+        && (options.IncludeIPv4 || options.IncludeIPv6)), "Enabled network monitoring requires a protocol and an address family.")
+    .ValidateOnStart();
+builder.Services.AddSingleton<INetworkObservationProvider>(services =>
+    new WindowsNetworkProvider(services.GetRequiredService<IOptions<NetworkMonitoringOptions>>().Value));
+builder.Services.AddSingleton<INetworkTelemetrySink, LocalNetworkTelemetryLogger>();
+builder.Services.AddSingleton<NetworkCollector>();
+
 builder.Services.AddSingleton<ISystemInformationCollector, SystemInformationCollector>();
 builder.Services.AddSingleton<IAgentCredentialStore>(_ => new WindowsAgentCredentialStore(AgentStoragePaths.Credentials(builder.Configuration)));
 builder.Services.AddSingleton(TimeProvider.System);
@@ -106,6 +117,7 @@ builder.Services.AddHostedService<HeartbeatHostedService>();
 builder.Services.AddHostedService<TelemetryDeliveryWorker>(services => services.GetRequiredService<TelemetryDeliveryWorker>());
 builder.Services.AddHostedService<ProcessMonitoringHostedService>();
 builder.Services.AddHostedService<FileMonitoringHostedService>();
+builder.Services.AddHostedService<NetworkMonitoringHostedService>();
 
 using var host = builder.Build();
 if (builder.Environment.IsDevelopment() && builder.Configuration.GetValue<bool>("Agent:StopOnInputClosed"))

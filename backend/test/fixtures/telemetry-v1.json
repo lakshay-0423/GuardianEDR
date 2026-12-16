@@ -30,5 +30,26 @@
       "fileSizeBytes": 20,
       "previousPath": "C:/fixture/old.txt"
     }
+  },
+  "network": {
+    "eventId": "967589cb-c2b8-4dc8-9e1c-8d8aa1ab8ca0",
+    "schemaVersion": 1,
+    "category": "NETWORK",
+    "eventType": "NETWORK_CONNECTION_OBSERVED",
+    "source": "windows.network",
+    "occurredAt": "2025-01-02T03:04:05.123Z",
+    "payload": {
+      "localAddress": "fe80::1%12",
+      "localPort": 5353,
+      "remoteAddress": null,
+      "remotePort": null,
+      "protocol": "UDP",
+      "direction": null,
+      "processId": 42,
+      "observationKind": "UDP_ENDPOINT",
+      "state": null,
+      "processName": null,
+      "addressFamily": "IPv6"
+    }
   }
 }
