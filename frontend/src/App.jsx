@@ -6,6 +6,8 @@ import DashboardPage from './pages/DashboardPage';
 import EventLogsPage from './pages/EventLogsPage';
 import LoginPage from './pages/LoginPage';
 
+const eventCategories = new Map([['/events', 'PROCESS'], ['/events/files', 'FILE'], ['/events/network', 'NETWORK']]);
+
 const App = () => {
   const { isAuthenticated, isReady, user } = useAuth();
   const [path, setPath] = useState(() => window.location.pathname);
@@ -31,7 +33,7 @@ const App = () => {
       navigate('/login', true);
     }
 
-    if (isAuthenticated && !['/', '/events', '/events/files'].includes(path)) {
+    if (isAuthenticated && path !== '/' && !eventCategories.has(path)) {
       navigate('/', true);
     }
   }, [isAuthenticated, isReady, navigate, path]);
@@ -44,8 +46,8 @@ const App = () => {
     return <LoginPage onAuthenticated={() => navigate('/', true)} />;
   }
 
-  if (path === '/events' || path === '/events/files') {
-    return <EventLogsPage key={`${user.id}:${path}`} category={path === '/events/files' ? 'FILE' : 'PROCESS'} />;
+  if (eventCategories.has(path)) {
+    return <EventLogsPage key={`${user.id}:${path}`} category={eventCategories.get(path)} />;
   }
   return <DashboardPage key={user.id} />;
 };

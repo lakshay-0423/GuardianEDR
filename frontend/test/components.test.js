@@ -4,13 +4,34 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createServer } from 'vite';
 
-let server, App, AuthContext, TopNavigation, FileEventCells;
+let server, App, AuthContext, TopNavigation, FileEventCells, NetworkEventCells;
 before(async () => {
   server = await createServer({ server: { middlewareMode: true, watch: null, ws: false }, appType: 'custom' });
   ({ default: App } = await server.ssrLoadModule('/src/App.jsx'));
   ({ default: AuthContext } = await server.ssrLoadModule('/src/auth/context.js'));
   ({ default: TopNavigation } = await server.ssrLoadModule('/src/components/TopNavigation.jsx'));
   ({ default: FileEventCells } = await server.ssrLoadModule('/src/components/FileEventCells.jsx'));
+  ({ default: NetworkEventCells } = await server.ssrLoadModule('/src/components/NetworkEventCells.jsx'));
+});
+
+test('network rows show address families, observation semantics and escaped normalized details', () => {
+  const render = (payload) => renderToStaticMarkup(createElement(NetworkEventCells, {
+    event: { id: 'db-event', producerEventId: 'producer-event', schemaVersion: 1, category: 'NETWORK',
+      eventType: 'NETWORK_CONNECTION_OBSERVED', source: 'windows.network',
+      occurredAt: '2025-01-02T03:04:05Z', ingestedAt: '2025-01-02T03:04:07Z', payload },
+  }));
+  const udp = render({ protocol: 'UDP', observationKind: 'UDP_ENDPOINT', addressFamily: 'IPv6',
+    localAddress: 'fe80::1%12', localPort: 0, processName: '<em>fixture</em>' });
+  for (const expected of ['UDP endpoint observed', '[fe80::1%12]:0', 'Unknown', 'Unavailable',
+    '&lt;em&gt;fixture&lt;/em&gt;', 'producer-event', '2025-01-02T03:04:07.000Z'])
+    assert.ok(udp.includes(expected), expected);
+  assert.doesNotMatch(udp, /<em>|href=/);
+  const tcp = render({ protocol: 'TCP', observationKind: 'TCP_CONNECTION', localAddress: '127.0.0.1',
+    localPort: 123, remoteAddress: '127.0.0.2', remotePort: 456, state: 'Established' });
+  assert.match(tcp, /TCP connection observed/);
+  assert.match(tcp, /127\.0\.0\.2:456/);
+  assert.match(tcp, /Established/);
+  assert.match(render({ observationKind: 'TCP_LISTENER', localAddress: '0.0.0.0', localPort: 443 }), /0\.0\.0\.0:443/);
 });
 
 test('file details render rename paths as text and distinguish zero from unavailable size', () => {
@@ -32,12 +53,25 @@ test('file details render rename paths as text and distinguish zero from unavail
 });
 after(() => server?.close());
 
-const renderApp = (auth) => {
-  globalThis.window = { location: { pathname: '/events' } };
+const renderApp = (auth, pathname = '/events') => {
+  globalThis.window = { location: { pathname } };
   try {
     return renderToStaticMarkup(createElement(AuthContext.Provider, { value: auth }, createElement(App)));
   } finally { delete globalThis.window; }
 };
+
+test('network route requires authentication and initially renders its own loading and filters', () => {
+  const path = '/events/network';
+  const signedOut = renderApp({ isReady: true, isAuthenticated: false }, path);
+  assert.match(signedOut, /Sign in/);
+  assert.doesNotMatch(signedOut, /Endpoint network observations/);
+  const signedIn = renderApp({ isReady: true, isAuthenticated: true, user: { id: 'fixture', email: 'fixture@example.test' } }, path);
+  assert.match(signedIn, /Endpoint network observations/);
+  assert.match(signedIn, /Loading event logs/);
+  assert.match(signedIn, /Observation type/);
+  assert.match(signedIn, /Transport/);
+  assert.match(signedIn, /aria-current="page"[^>]*>\s*Network events/);
+});
 
 test('protected route renders the login form while signed out', () => {
   const html = renderApp({ isReady: true, isAuthenticated: false });

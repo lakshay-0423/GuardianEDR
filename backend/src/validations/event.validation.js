@@ -9,6 +9,8 @@ const eventLogQuerySchema = z.object({
   endpointId: z.string().uuid().optional(),
   category: z.enum(['PROCESS', 'FILE', 'NETWORK']).optional(),
   eventType: z.enum([...processTypes, ...fileTypes, ...networkTypes]).optional(),
+  protocol: z.enum(['TCP', 'UDP']).optional(),
+  observationKind: z.enum(['TCP_LISTENER', 'TCP_CONNECTION', 'UDP_ENDPOINT']).optional(),
   from: instant.optional(),
   to: instant.optional(),
   limit: z.coerce.number().int().min(1).max(100).default(25),
@@ -16,6 +18,8 @@ const eventLogQuerySchema = z.object({
 }).strict().refine(({ from, to }) => !from || !to || from < to, { path: ['to'], message: 'End must follow start' })
   .refine(({ category, eventType }) => !category || !eventType ||
     categoryTypes[category].includes(eventType),
-  { path: ['eventType'], message: 'Event type must match category' });
+  { path: ['eventType'], message: 'Event type must match category' })
+  .refine(({ category, protocol, observationKind }) => category === 'NETWORK' || (!protocol && !observationKind),
+    { path: ['category'], message: 'Network filters require the NETWORK category' });
 
 module.exports = { eventLogQuerySchema };

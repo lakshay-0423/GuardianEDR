@@ -555,6 +555,32 @@ test('network batch and single ingestion preserve immutable identities and owner
     ['duplicate', 'accepted', 'accepted', 'accepted', 'rejected', 'rejected']);
   const query = `/api/events?category=NETWORK&endpointId=${agent.endpointId}`;
   assert.equal((await request(query, { bearer: userA.bearer })).body.data.pagination.total, 2);
+  const ownerless = await prisma.endpoint.create({ data: asEndpoint(inventory()) });
+  await prisma.event.create({ data: {
+    endpointId: ownerless.id, producerEventId: randomUUID(), schemaVersion: 1, category: 'NETWORK',
+    eventType: event.eventType, source: event.source, occurredAt: new Date(event.occurredAt), payload: event.payload,
+  } });
+  const read = async (suffix) => (await request(query + suffix, { bearer: userA.bearer })).body.data;
+  const filters = '&protocol=UDP&observationKind=UDP_ENDPOINT&from=2025-01-02T03:04:05.123Z&to=2025-01-02T03:04:06Z';
+  const first = await read(filters + '&limit=1');
+  const second = await read(filters + '&limit=1&page=2');
+  assert.equal(first.pagination.total, 2);
+  assert.equal(first.pagination.totalPages, 2);
+  assert.equal(second.pagination.total, 2);
+  assert.notEqual(first.events[0].id, second.events[0].id);
+  assert.equal(first.events[0].payload.protocol, 'UDP');
+  assert.equal((await read('&protocol=TCP')).pagination.total, 0);
+  assert.equal((await read('&observationKind=TCP_LISTENER')).pagination.total, 0);
+  assert.equal((await read('&to=2025-01-02T03:04:05.123Z')).pagination.total, 0);
+  for (const suffix of ['&protocol=udp', '&protocol=TCP&protocol=UDP', '&observationKind=unknown', '&limit=101', '&page=0', '&from=bad'])
+    assert.equal((await request(query + suffix, { bearer: userA.bearer })).status, 400);
+  assert.equal((await request('/api/events?category=FILE&protocol=TCP', { bearer: userA.bearer })).status, 400);
+  assert.equal((await request('/api/events?category=NETWORK&endpointId=' + ownerless.id, { bearer: userA.bearer })).body.data.pagination.total, 0);
+  for (const category of ['PROCESS', 'FILE']) {
+    const response = await request(`/api/events?category=${category}&endpointId=${agent.endpointId}`, { bearer: userA.bearer });
+    assert.equal(response.body.data.pagination.total, 1);
+    assert.equal(response.body.data.events[0].category, category);
+  }
   assert.equal((await request(query, { bearer: userB.bearer })).body.data.pagination.total, 0);
   assert.equal((await request(query, { bearer: agent.agentToken })).status, 401);
   assert.equal((await manage(userA, agent.endpointId, 'revoke')).status, 200);

@@ -1,23 +1,11 @@
-const display = (value) => value == null || value === '' ? 'Unavailable' : value;
-const utc = (value) => value && Number.isFinite(Date.parse(value))
-  ? new Date(value).toISOString()
-  : 'Unavailable';
+import EventDetails from './EventDetails';
+import { display } from './eventPresentation';
 
 const FileEventCells = ({ event }) => {
   const file = event.payload ?? {};
   const size = Number.isSafeInteger(file.fileSizeBytes) && file.fileSizeBytes >= 0
     ? `${file.fileSizeBytes.toLocaleString()} bytes` : 'Unavailable';
   const fields = [
-    ['Database event ID', event.id],
-    ['Producer event ID', event.producerEventId],
-    ['Schema version', event.schemaVersion],
-    ['Category', event.category],
-    ['Event type', event.eventType],
-    ['Source', event.source],
-    ['Endpoint', event.endpoint?.hostname],
-    ['Endpoint ID', event.endpointId],
-    ['Occurred (UTC)', utc(event.occurredAt)],
-    ['Ingested (UTC)', utc(event.ingestedAt)],
     ['File name', file.fileName],
     ['Extension', file.extension],
     ['File path', file.path],
@@ -35,12 +23,7 @@ const FileEventCells = ({ event }) => {
       <td>{size}</td>
       <td>{display(event.source)}</td>
       <td>
-        <details className="file-event-details">
-          <summary>Details</summary>
-          <dl>{fields.map(([label, value]) => (
-            <div key={label}><dt>{label}</dt><dd>{display(value)}</dd></div>
-          ))}</dl>
-        </details>
+        <EventDetails event={event} fields={fields} />
       </td>
     </>
   );

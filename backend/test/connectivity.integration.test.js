@@ -24,7 +24,7 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
   const credentialFile = path.join(agentStorage, 'agent-credentials.dat');
   const frontend = express();
   frontend.use(express.static(path.resolve(__dirname, '../../frontend/dist')));
-  frontend.get(['/login', '/events', '/events/files'], (_, res) => res.sendFile(path.resolve(__dirname, '../../frontend/dist/index.html')));
+  frontend.get(['/login', '/events', '/events/files', '/events/network'], (_, res) => res.sendFile(path.resolve(__dirname, '../../frontend/dist/index.html')));
   let app, browser, prisma, ws, server, agent, latestAgentBearer;
   let unavailable = false;
   let loseNextBatch = false;
@@ -514,6 +514,59 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
     await owner.page.getByText('Page 1 of 2', { exact: true }).waitFor();
     await foreign.page.getByRole('link', { name: 'File events' }).click();
     await foreign.page.getByText('No file events received', { exact: true }).waitFor();
+    if (networkFixture) {
+      const page = owner.page;
+      await page.getByRole('link', { name: 'Network events' }).click();
+      const networkTable = page.getByRole('table');
+      const realNetwork = recovered.filter(({ category }) => category === 'NETWORK');
+      for (const record of realNetwork) {
+        const { localAddress, localPort } = record.payload;
+        const socket = localAddress.includes(':') ? `[${localAddress}]:${localPort}` : `${localAddress}:${localPort}`;
+        const row = networkTable.getByRole('row').filter({ hasText: socket });
+        await row.getByRole('cell', { name: socket, exact: true }).waitFor();
+        await row.locator('td > strong').filter({ hasText: /^TCP listener observed$/ }).waitFor();
+        await row.getByRole('cell', { name: 'Unavailable', exact: true }).first().waitFor();
+      }
+      await networkTable.locator('summary').first().click();
+      const details = networkTable.locator('details[open]');
+      await details.getByText('Ingested (UTC)', { exact: true }).waitFor();
+      await details.getByText('Unknown', { exact: true }).waitFor();
+      await page.getByLabel('Transport').selectOption('UDP');
+      await page.getByText('No matching events', { exact: true }).waitFor();
+      await page.getByRole('button', { name: 'Reset filters' }).click();
+      await page.getByText('2 events', { exact: true }).waitFor();
+      await page.route('**/api/events?category=NETWORK**', (route) =>
+        route.fulfill({ status: 503, contentType: 'application/json', body: '{}' }), { times: 1 });
+      await page.getByRole('button', { name: 'Refresh' }).click();
+      await page.getByRole('alert').getByText(/Unable to load event logs/).waitFor();
+      await page.getByRole('button', { name: 'Try again' }).click();
+      await page.getByText('2 events', { exact: true }).waitFor();
+      await prisma.event.createMany({ data: Array.from({ length: 24 }, () => ({
+        endpointId: endpoint.id, category: 'NETWORK', schemaVersion: 1, producerEventId: randomUUID(),
+        eventType: 'NETWORK_CONNECTION_OBSERVED', source: 'windows.network',
+        payload: { ...require('./fixtures/telemetry-v1.json').network.payload, localPort: 0, processId: null },
+      })) });
+      await page.getByRole('button', { name: 'Refresh' }).click();
+      await page.getByText('26 events', { exact: true }).waitFor();
+      await page.getByRole('button', { name: 'Next' }).click();
+      await page.getByText('Page 2 of 2', { exact: true }).waitFor();
+      await page.getByLabel('Observation type').selectOption('UDP_ENDPOINT');
+      await page.getByText('24 events', { exact: true }).waitFor();
+      await page.getByText('Page 1 of 1', { exact: true }).waitFor();
+      await networkTable.getByRole('cell', { name: '[fe80::1%12]:0', exact: true }).first().waitFor();
+      await networkTable.locator('td > strong').filter({ hasText: /^UDP endpoint observed$/ }).first().waitFor();
+      await foreign.page.getByRole('link', { name: 'Network events' }).click();
+      await foreign.page.getByText('No network events received', { exact: true }).waitFor();
+      await page.getByRole('link', { name: 'Event logs' }).click();
+      await page.getByText('4 events', { exact: true }).waitFor();
+      await page.getByRole('link', { name: 'File events' }).click();
+      await page.getByText(`${files.length + 25} events`, { exact: true }).waitFor();
+      await page.getByRole('link', { name: 'Network events' }).click();
+      await page.getByText('26 events', { exact: true }).waitFor();
+      await networkTable.locator('summary').first().click();
+      await details.getByText('Ingested (UTC)', { exact: true }).waitFor();
+      t.diagnostic('Chromium verified real IPv4 and IPv6 listeners, synthetic UDP, filters, pagination, and cross-category navigation');
+    }
   }
   await owner.page.getByRole('button', { name: 'Sign out' }).click();
   await owner.page.getByRole('button', { name: 'Sign in' }).waitFor();
@@ -524,6 +577,11 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
     await owner.page.getByRole('link', { name: 'File events' }).click();
     await owner.page.getByText('No file events received', { exact: true }).waitFor();
     assert.equal(await owner.page.getByRole('table').count(), 0);
+    if (process.env.GUARDIAN_NETWORK_FIXTURE === '1') {
+      await owner.page.getByRole('link', { name: 'Network events' }).click();
+      await owner.page.getByText('No network events received', { exact: true }).waitFor();
+      assert.equal(await owner.page.locator('details[open], table').count(), 0);
+    }
   }
   await foreign.page.getByText('Realtime connected', { exact: true }).waitFor();
   assert.equal((await stop())[0], 0);

@@ -5,6 +5,8 @@ import useAuth from '../auth/useAuth';
 import DashboardLayout from '../components/DashboardLayout';
 import LoadingState from '../components/LoadingState';
 import FileEventCells from '../components/FileEventCells';
+import NetworkEventCells from '../components/NetworkEventCells';
+import { observationLabels } from '../components/eventPresentation';
 import useDashboardSocket from '../websocket/useDashboardSocket';
 
 const processTypeLabels = {
@@ -31,11 +33,15 @@ const formatParentProcess = (process) => {
 
 const EventLogsPage = ({ category = 'PROCESS' }) => {
   const fileView = category === 'FILE';
+  const networkView = category === 'NETWORK';
+  const title = networkView ? 'Network events' : fileView ? 'File events' : 'Event logs';
+  const timedView = fileView || networkView;
   const eventTypeLabels = fileView ? fileTypeLabels : processTypeLabels;
   const { logout, user } = useAuth();
   const [endpoints, setEndpoints] = useState([]);
   const [endpointId, setEndpointId] = useState('');
   const [eventType, setEventType] = useState('');
+  const [protocol, setProtocol] = useState('');
   const [events, setEvents] = useState([]);
   const [pagination, setPagination] = useState(null);
   const [error, setError] = useState('');
@@ -59,13 +65,14 @@ const EventLogsPage = ({ category = 'PROCESS' }) => {
     }
 
     if (eventType) {
-      query.set('eventType', eventType);
+      query.set(networkView ? 'observationKind' : 'eventType', eventType);
     }
+    if (networkView && protocol) query.set('protocol', protocol);
 
     if (fromUtc) query.set('from', fromUtc);
     if (toUtc) query.set('to', toUtc);
     return `/api/events?${query.toString()}`;
-  }, [category, endpointId, eventType, fromUtc, toUtc, page]);
+  }, [category, endpointId, eventType, fromUtc, toUtc, page, networkView, protocol]);
 
   const loadEvents = useCallback(() => setRefresh((value) => value + 1), []);
   useEffect(() => {
@@ -138,7 +145,7 @@ const EventLogsPage = ({ category = 'PROCESS' }) => {
     <>
       <DashboardLayout
         connectionStatus={connectionStatus}
-        title={fileView ? 'File events' : 'Event logs'}
+        title={title}
         user={user}
         onLogout={handleLogout}
       >
@@ -146,7 +153,7 @@ const EventLogsPage = ({ category = 'PROCESS' }) => {
           <div className="section-heading">
             <div>
               <p className="eyebrow">Telemetry</p>
-              <h2 id="event-log-title">{fileView ? 'Endpoint file events' : 'Endpoint event logs'}</h2>
+              <h2 id="event-log-title">{networkView ? 'Endpoint network observations' : fileView ? 'Endpoint file events' : 'Endpoint event logs'}</h2>
             </div>
             <span>{pagination?.total ?? 0} events</span>
           </div>
@@ -162,21 +169,30 @@ const EventLogsPage = ({ category = 'PROCESS' }) => {
               </select>
             </label>
             <label>
-              Event type
+              {networkView ? 'Observation type' : 'Event type'}
               <select value={eventType} onChange={handleEventTypeFilter}>
-                <option value="">All event types</option>
-                {Object.entries(eventTypeLabels).map(([value, label]) => (
+                <option value="">{networkView ? 'All observations' : 'All event types'}</option>
+                {Object.entries(networkView ? observationLabels : eventTypeLabels).map(([value, label]) => (
                   <option key={value} value={value}>{label}</option>
                 ))}
               </select>
             </label>
-            {fileView && <>
+            {networkView && <label>Transport
+              <select value={protocol} onChange={(event) => { setProtocol(event.target.value); setPage(1); }}>
+                <option value="">All transports</option><option>TCP</option><option>UDP</option>
+              </select>
+            </label>}
+            {timedView && <>
               <label>From ({zone})<input type="datetime-local" value={from}
                 onChange={(event) => { setFrom(event.target.value); setPage(1); }} /></label>
               <label>Before ({zone})<input type="datetime-local" value={to}
                 onChange={(event) => { setTo(event.target.value); setPage(1); }} /></label>
               <button className="button button--quiet" type="button" disabled={isLoading || !!invalidRange} onClick={loadEvents}>Refresh</button>
             </>}
+            {networkView && <button className="button button--quiet" type="button"
+              onClick={() => { setEndpointId(''); setEventType(''); setProtocol(''); setFrom(''); setTo(''); setPage(1); }}>
+              Reset filters
+            </button>}
           </div>
 
           {isLoading && <LoadingState label={pagination ? 'Refreshing event logs' : 'Loading event logs'} />}
@@ -190,7 +206,8 @@ const EventLogsPage = ({ category = 'PROCESS' }) => {
 
           {!isLoading && !error && events.length === 0 && (
             <div className="empty-state">
-              <h3>{fileView && !endpointId && !eventType && !from && !to ? 'No file events received' : 'No matching events'}</h3>
+              <h3>{timedView && !endpointId && !eventType && !protocol && !from && !to
+                ? `No ${networkView ? 'network' : 'file'} events received` : 'No matching events'}</h3>
             </div>
           )}
 
@@ -200,10 +217,11 @@ const EventLogsPage = ({ category = 'PROCESS' }) => {
                 <table className="event-log-table">
                   <thead>
                     <tr>
-                      <th>{fileView ? `Occurred (${zone})` : 'Timestamp'}</th>
+                      <th>{timedView ? `Occurred (${zone})` : 'Timestamp'}</th>
                       <th>Endpoint</th>
-                      <th>Event type</th>
-                      {fileView ? <><th>File</th><th>Size</th><th>Source</th><th>Details</th></> : <><th>Process</th>
+                      <th>{networkView ? 'Observation' : 'Event type'}</th>
+                      {networkView ? <><th>Local endpoint</th><th>Remote endpoint</th><th>TCP state</th><th>Process</th><th>Details</th></>
+                        : fileView ? <><th>File</th><th>Size</th><th>Source</th><th>Details</th></> : <><th>Process</th>
                       <th>Parent process</th>
                       <th>Executable path</th>
                       <th>Username</th></>}
@@ -214,8 +232,8 @@ const EventLogsPage = ({ category = 'PROCESS' }) => {
                       <tr key={event.id}>
                         <td>{formatTimestamp(event.occurredAt ?? event.timestamp)}</td>
                         <td>{event.endpoint.hostname}</td>
-                        <td><span className="event-type">{eventTypeLabels[event.eventType] ?? event.eventType}</span></td>
-                        {fileView ? <FileEventCells event={event} /> : <><td>
+                        {!networkView && <td><span className="event-type">{eventTypeLabels[event.eventType] ?? event.eventType}</span></td>}
+                        {networkView ? <NetworkEventCells event={event} /> : fileView ? <FileEventCells event={event} /> : <><td>
                           <strong>{event.process?.name ?? 'Unavailable'}</strong>
                           <span>PID {event.process?.id ?? 'Unavailable'}</span>
                         </td>

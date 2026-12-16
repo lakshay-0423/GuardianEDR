@@ -58,3 +58,4 @@ See [Versioned telemetry schema](docs/telemetry-schema.md) for the ingestion con
 See [Durable telemetry delivery](docs/telemetry-delivery.md) for batching, protected spooling, and recovery.
 See [File event ingestion](docs/file-telemetry.md) for watcher scope, internal exclusions, and owner-scoped reads.
 Open **File events** in the dashboard to inspect collected file activity by endpoint, operation, and occurrence time.
+Open **Network events** to inspect TCP and UDP observations by endpoint, transport, observation type, and occurrence time.

@@ -9,6 +9,8 @@ const listEventLogs = async (userId, {
   endpointId,
   category,
   eventType,
+  protocol,
+  observationKind,
   from,
   to,
   limit,
@@ -22,6 +24,10 @@ const listEventLogs = async (userId, {
     ...(category === 'PROCESS' && {
       OR: [{ category: 'PROCESS' }, { category: null, eventType: { in: processTypes } }],
     }),
+    AND: [
+      ...(protocol ? [{ payload: { path: ['protocol'], equals: protocol } }] : []),
+      ...(observationKind ? [{ payload: { path: ['observationKind'], equals: observationKind } }] : []),
+    ],
     endpoint: { is: endpointFilter },
   };
   const skip = (page - 1) * limit;
