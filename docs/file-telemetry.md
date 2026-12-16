@@ -18,7 +18,7 @@ The watcher excludes the configured agent credential directory and its descendan
 
 ## Reads and verification
 
-Both existing authenticated ingestion routes accept FILE, PROCESS, and NETWORK. WINDOWS_SECURITY remains disabled. Use `GET /api/events?category=FILE` or `GET /api/endpoints/:id/events` to read file payloads as the endpoint owner. The process log page requests `category=PROCESS` so file activity is excluded before pagination. [Network events dashboard](network-telemetry.md#network-events-dashboard)
+Both existing authenticated ingestion routes accept FILE, PROCESS, NETWORK, and supported WINDOWS_SECURITY events. Use `GET /api/events?category=FILE` or `GET /api/endpoints/:id/events` to read file payloads as the endpoint owner. The process log page requests `category=PROCESS` so file activity is excluded before pagination. [Network events dashboard](network-telemetry.md#network-events-dashboard)
 
 Open **File events** at `/events/files` from the sidebar. The view shares the event log route implementation and filters by endpoint, operation, and occurrence time. The local-time controls convert bounds to UTC. The API uses inclusive `from` and exclusive `to`, ordered by occurrence time descending with event ID descending as the tie-breaker. Late arrivals sort by their occurrence time. The table shows local occurrence time with the timezone named in the header. Details include both UTC timestamps, endpoint, source, schema metadata, producer and database IDs, and the file metadata.
 

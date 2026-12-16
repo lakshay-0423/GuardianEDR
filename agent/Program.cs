@@ -69,8 +69,12 @@ builder.Services.AddSingleton<INetworkTelemetrySink, NetworkTelemetrySubmissionS
 builder.Services.AddSingleton<NetworkCollector>();
 builder.Services.AddOptions<SecurityMonitoringOptions>()
     .Bind(builder.Configuration.GetSection(SecurityMonitoringOptions.SectionName), binding => binding.ErrorOnUnknownConfiguration = true)
+    .Validate(options => options.FixtureProcessName is null || (builder.Environment.IsDevelopment() &&
+        System.Text.RegularExpressions.Regex.IsMatch(options.FixtureProcessName,
+            "\\Aguardianfixture[0-9a-f]{12}\\.exe\\z")),
+        "Security fixture filtering requires a synthetic executable name in Development.")
     .ValidateOnStart();
-builder.Services.AddSingleton<IWindowsSecuritySink, LocalWindowsSecuritySink>();
+builder.Services.AddSingleton<IWindowsSecuritySink, WindowsSecuritySubmissionSink>();
 builder.Services.AddSingleton<WindowsSecuritySubscription>();
 
 builder.Services.AddSingleton<ISystemInformationCollector, SystemInformationCollector>();

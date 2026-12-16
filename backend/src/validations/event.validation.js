@@ -2,13 +2,14 @@ const { z } = require('zod');
 const { processTypes } = require('./telemetry.validation');
 const fileTypes = ['FILE_CREATED', 'FILE_MODIFIED', 'FILE_DELETED', 'FILE_RENAMED'];
 const networkTypes = ['NETWORK_CONNECTION_OBSERVED'];
-const categoryTypes = { PROCESS: processTypes, FILE: fileTypes, NETWORK: networkTypes };
+const securityTypes = ['SECURITY_EVENT_OBSERVED'];
+const categoryTypes = { PROCESS: processTypes, FILE: fileTypes, NETWORK: networkTypes, WINDOWS_SECURITY: securityTypes };
 const instant = z.string().max(24).pipe(z.iso.datetime()).transform((value) => new Date(value));
 
 const eventLogQuerySchema = z.object({
   endpointId: z.string().uuid().optional(),
-  category: z.enum(['PROCESS', 'FILE', 'NETWORK']).optional(),
-  eventType: z.enum([...processTypes, ...fileTypes, ...networkTypes]).optional(),
+  category: z.enum(['PROCESS', 'FILE', 'NETWORK', 'WINDOWS_SECURITY']).optional(),
+  eventType: z.enum([...processTypes, ...fileTypes, ...networkTypes, ...securityTypes]).optional(),
   protocol: z.enum(['TCP', 'UDP']).optional(),
   observationKind: z.enum(['TCP_LISTENER', 'TCP_CONNECTION', 'UDP_ENDPOINT']).optional(),
   from: instant.optional(),

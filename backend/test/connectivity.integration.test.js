@@ -35,8 +35,9 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
     if (!agent) return;
     const running = agent;
     agent = undefined;
-    running.child.stdin.end();
-    const state = await Promise.race([running.done, delay(6000, null, { ref: false })]);
+    if (running.bridge) await writeFile(path.join(running.bridge, 'stop'), '');
+    else running.child.stdin.end();
+    const state = await Promise.race([running.done, delay(running.bridge ? 12000 : 6000, null, { ref: false })]);
     if (!state) {
       running.child.kill();
       await running.done;
@@ -129,14 +130,39 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
       GUARDIAN_AGENT_FileMonitoring__Enabled: 'false',
       ...authorization,
     });
-    const child = spawn(exe, { cwd: path.dirname(exe), env, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
+    let bridge;
+    if (authorization.GUARDIAN_AGENT_SecurityMonitoring__Enabled && process.env.GUARDIAN_SECURITY_AGENT_UAC === '1') {
+      // File collection watches storage in this fixture. Keep launcher artifacts outside that boundary.
+      bridge = await mkdtemp(path.join(tmpdir(), 'guardian-security-agent-'));
+      t.after(() => rm(bridge, { recursive: true, force: true }));
+      const settings = Object.fromEntries(Object.entries(env).filter(([key]) => key === 'DOTNET_ENVIRONMENT'
+        || key.startsWith('GUARDIAN_AGENT_')));
+      await writeFile(path.join(bridge, 'environment.json'), JSON.stringify(settings));
+    }
+    const child = bridge
+      ? spawn('powershell.exe', ['-NoProfile', '-File', path.join(__dirname, 'securityFixtureAgent.ps1'), '-Directory', bridge],
+        { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true })
+      : spawn(exe, { cwd: path.dirname(exe), env, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
     child.stdin.on('error', () => {});
     const done = once(child, 'exit');
-    const running = { child, done, spoolReady: false };
-    createInterface({ input: child.stdout }).on('line', (line) => {
-      try { if (JSON.parse(line).Message === 'Telemetry spool ready.') running.spoolReady = true; }
+    const running = { child, done, bridge, spoolReady: false };
+    const inspect = (line) => {
+      try {
+        const { Message } = JSON.parse(line);
+        if (Message === 'Telemetry spool ready.') running.spoolReady = true;
+        if (Message?.startsWith('Windows Security subscription active for event 4688.')) running.securityReady = true;
+      }
       catch { /* Non-JSON console output is ignored. */ }
-    });
+    };
+    if (bridge) {
+      const diagnostics = setInterval(async () => {
+        try {
+          const lines = (await readFile(path.join(bridge, 'stdout.log'), 'utf8')).split(/\r?\n/);
+          for (const line of lines) inspect(line);
+        } catch (error) { if (error.code !== 'ENOENT' && error.code !== 'EBUSY') clearInterval(diagnostics); }
+      }, 250);
+      done.finally(() => clearInterval(diagnostics));
+    } else createInterface({ input: child.stdout }).on('line', inspect);
     agent = running;
     await once(child, 'spawn');
   };
@@ -257,6 +283,7 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
   assert.equal(foreign.messages.some((message) => message.endpointId === endpoint.id), false);
   if (process.env.GUARDIAN_COLLECTOR_FIXTURE === '1') {
     assert.equal((await stop())[0], 0);
+    const securityFixture = process.env.GUARDIAN_SECURITY_FIXTURE === '1';
     const networkFixture = process.env.GUARDIAN_NETWORK_FIXTURE === '1' && spawn(process.execPath, ['-e', `
       const { createServer } = require('node:net');
       process.on('message', (host) => {
@@ -288,6 +315,10 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
       GUARDIAN_AGENT_FileMonitoring__MonitorTemporaryDirectory: 'false',
       GUARDIAN_AGENT_FileMonitoring__IncludeSubdirectories: 'true',
       GUARDIAN_AGENT_FileMonitoring__AdditionalPaths__0: storage,
+      ...(securityFixture && {
+        GUARDIAN_AGENT_SecurityMonitoring__Enabled: 'true',
+        GUARDIAN_AGENT_SecurityMonitoring__FixtureProcessName: `${marker}.exe`,
+      }),
       ...(networkFixture && {
         GUARDIAN_AGENT_NetworkMonitoring__Enabled: 'true',
         GUARDIAN_AGENT_NetworkMonitoring__IntervalSeconds: '1',
@@ -297,12 +328,24 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
     await start(processOptions);
     const before = await read();
     await wait('collector worker heartbeat', async () => +(await read()).heartbeatReceivedAt > +before.heartbeatReceivedAt);
+    if (securityFixture) await wait('real Windows Security subscription ready', () => agent.securityReady, 10000);
     const child = spawn(image, ['/d', '/c', 'pause'], { stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true });
     child.stdin.on('error', () => {});
     const exited = once(child, 'exit');
     await once(child, 'spawn');
     const find = async (eventType) => (await prisma.event.findMany({ where: { endpointId: endpoint.id, eventType } }))
       .find((event) => event.payload.processId === child.pid);
+    const checkSecurity = (record, pid) => {
+      assert.equal(record.endpointId, endpoint.id);
+      assert.equal(record.category, 'WINDOWS_SECURITY');
+      assert.equal(record.eventType, 'SECURITY_EVENT_OBSERVED');
+      assert.equal(record.source, 'windows.eventlog.security');
+      assert.equal(record.payload.eventId, 4688);
+      assert.equal(record.payload.processId, pid);
+      assert.match(record.payload.processName, new RegExp(`^${marker}\\.exe$`, 'i'));
+      assert.match(record.payload.recordId, /^\d+$/);
+      assert.ok(+record.occurredAt <= Date.parse(record.payload.observedAt) && Date.parse(record.payload.observedAt) <= +record.createdAt);
+    };
     try {
       const startEvent = await wait('fixture process start persisted', () => find('PROCESS_STARTED'));
       assert.match(startEvent.payload.processName, new RegExp(`^${marker}(?:\\.exe)?$`, 'i'));
@@ -317,7 +360,8 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
       const endEvent = await wait('fixture process termination persisted', () => find('PROCESS_TERMINATED'));
       assert.notEqual(endEvent.producerEventId, startEvent.producerEventId);
       assert.equal(endEvent.source, startEvent.source);
-      assert.equal(await prisma.event.count(), 2);
+      if (securityFixture) checkSecurity(await wait('actual Security 4688 persisted', () => find('SECURITY_EVENT_OBSERVED')), child.pid);
+      assert.equal(await prisma.event.count(), securityFixture ? 3 : 2);
       await owner.page.getByRole('link', { name: /Event logs/ }).click();
       await owner.page.getByRole('combobox').filter({
         has: owner.page.getByRole('option', { name: 'All endpoints', exact: true }),
@@ -353,7 +397,7 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
         prisma.event.findFirst({ where: { endpointId: endpoint.id, category: 'NETWORK' } }));
       checkNetwork(observed, '127.0.0.1', port);
     }
-    const initialCount = networkFixture ? 3 : 2;
+    const initialCount = 2 + Number(Boolean(networkFixture)) + Number(securityFixture);
     await wait('initial collector records acknowledged locally', async () => (await records()).length === 0);
     unavailable = true;
     loseNextBatch = true;
@@ -363,12 +407,12 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
     let pending;
     try {
       await once(duringOutage, 'spawn');
-      await wait('outage start durably queued', async () => (await records()).length === 1);
+      await wait('outage start durably queued', async () => (await records()).length >= (securityFixture ? 2 : 1));
       duringOutage.stdin.end('\r\n');
       assert.equal((await outageExit)[0], 0);
       pending = await wait('outage termination durably queued', async () => {
         const queued = await records();
-        return queued.length === 2 && queued;
+        return queued.length === (securityFixture ? 3 : 2) && queued;
       });
     } finally {
       if (duringOutage.exitCode === null) duringOutage.kill();
@@ -398,8 +442,9 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
     const pendingBytes = (await Promise.all(pending.map(async (name) => (await stat(path.join(spool, name))).size)))
       .reduce((sum, size) => sum + size, 0);
     t.diagnostic(`outage spool: ${pending.length} records, ${pendingBytes} protected bytes`);
+    const sampledPid = agent.bridge ? Number((await readFile(path.join(agent.bridge, 'pid'), 'utf8')).trim()) : agent.child.pid;
     const resources = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
-      `Get-Process -Id ${agent.child.pid} | Select-Object CPU,WorkingSet64,PrivateMemorySize64 | ConvertTo-Json -Compress`],
+      `Get-Process -Id ${sampledPid} | Select-Object CPU,WorkingSet64,PrivateMemorySize64 | ConvertTo-Json -Compress`],
     { encoding: 'utf8', timeout: 10000, windowsHide: true });
     t.diagnostic(`outage agent process sample: ${resources.trim()}`);
     assert.equal((await stop())[0], 0);
@@ -424,8 +469,24 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
     assert.equal(new Set(recovered.map(({ producerEventId }) => producerEventId)).size, recovered.length);
     const files = recovered.filter(({ category }) => category === 'FILE');
     assert.ok(files.length >= 4);
+    const categories = ['PROCESS', 'FILE', ...(networkFixture ? ['NETWORK'] : []), ...(securityFixture ? ['WINDOWS_SECURITY'] : [])];
     assert.deepEqual(new Set(recovered.filter(({ producerEventId }) => lostBatch.includes(producerEventId))
-      .map(({ category }) => category)), new Set(networkFixture ? ['PROCESS', 'FILE', 'NETWORK'] : ['PROCESS', 'FILE']));
+      .map(({ category }) => category)), new Set(categories));
+    if (securityFixture) {
+      const audit = recovered.filter(({ category }) => category === 'WINDOWS_SECURITY');
+      assert.equal(audit.length, 2);
+      const restored = audit.find(({ payload }) => payload.processId === duringOutage.pid);
+      assert.ok(restored);
+      checkSecurity(restored, duringOutage.pid);
+      assert.ok(lostBatch.includes(restored.producerEventId) && replayed.has(restored.producerEventId));
+      assert.ok(pending.includes(restored.producerEventId.replaceAll('-', '') + '.evt'));
+      const query = `/api/events?category=WINDOWS_SECURITY&endpointId=${endpoint.id}`;
+      const owned = await call(query, { bearer: owner.bearer });
+      assert.equal(owned.pagination.total, 2);
+      assert.deepEqual(owned.events.find(({ producerEventId }) => producerEventId === restored.producerEventId).payload, restored.payload);
+      assert.equal((await call(query, { bearer: foreign.bearer })).pagination.total, 0);
+      t.diagnostic('Actual Security event drained after restart and was deduplicated after a lost acknowledgment.');
+    }
     if (networkFixture) {
       const network = recovered.filter(({ category }) => category === 'NETWORK');
       assert.equal(network.length, 2);

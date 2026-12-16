@@ -53,6 +53,9 @@ const networkPayload = z.object({
   if (item.observationKind === 'TCP_LISTENER') return item.state === 'Listen' && item.remoteAddress === null;
   return item.state !== 'Listen' && item.remotePort !== 0;
 }, 'Network payload conflicts with the Windows observation contract');
+const utcTimestamp = z.string().max(24).pipe(z.iso.datetime())
+  .refine((value) => /T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/.test(value), 'Expected UTC seconds with up to three fractional digits');
+const withinFutureLimit = (value) => +value <= Date.now() + 300000;
 const securityPayload = z.object({
   channel: z.literal('Security'),
   provider: z.literal('Microsoft-Windows-Security-Auditing'),
@@ -65,7 +68,7 @@ const securityPayload = z.object({
   processName: boundedText(255).refine((value) => value.trim() !== '' && !/[\\/]/.test(value)),
   parentProcessId: pid.nullable(),
   parentProcessName: boundedText(255).refine((value) => value.trim() !== '' && !/[\\/]/.test(value)).nullable(),
-  observedAt: z.iso.datetime(),
+  observedAt: utcTimestamp.refine((value) => withinFutureLimit(new Date(value))),
 }).strict().refine((value) => value.eventVersion === 2 || value.parentProcessName === null);
 
 const processTypes = ['PROCESS_STARTED', 'PROCESS_TERMINATED'];
@@ -87,14 +90,12 @@ const registry = new Map([[1, new Map([
     types: new Map([['NETWORK_CONNECTION_OBSERVED', networkPayload]]),
   }],
   ['WINDOWS_SECURITY', {
-    enabled: false, sources: ['windows.eventlog.security'],
+    enabled: true, sources: ['windows.eventlog.security'],
     types: new Map([['SECURITY_EVENT_OBSERVED', securityPayload]]),
   }],
 ])]]);
 
-const withinFutureLimit = (value) => +value <= Date.now() + 300000;
-const occurrence = z.string().max(24).pipe(z.iso.datetime())
-  .refine((value) => /T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/.test(value), 'Expected UTC seconds with up to three fractional digits')
+const occurrence = utcTimestamp
   .transform((value) => new Date(value))
   .refine(withinFutureLimit, 'Occurrence exceeds the five-minute future tolerance');
 const envelope = z.object({

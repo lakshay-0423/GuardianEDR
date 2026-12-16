@@ -1,6 +1,6 @@
 # Windows Security event collector
 
-Enable the local collector with `GUARDIAN_AGENT_SecurityMonitoring__Enabled=true`. It defaults off and starts after normal agent enrollment or credential recovery. This milestone includes only event **4688**, process creation, from `Microsoft-Windows-Security-Auditing` in the local `Security` channel. The query is fixed. Other proposed authentication, privilege, account, process-exit, policy-change and log-clear events are outside this allowlist.
+Enable the collector with `GUARDIAN_AGENT_SecurityMonitoring__Enabled=true`. It defaults off and starts after normal agent enrollment or credential recovery. The allowlist contains only event **4688**, process creation, from `Microsoft-Windows-Security-Auditing` in the local `Security` channel. The query is fixed. Other proposed authentication, privilege, account, process-exit, policy-change and log-clear events are outside this allowlist.
 
 ## Windows provider and access
 
@@ -16,9 +16,9 @@ The running Windows identity needs read access to the Security channel. An admin
 
 Versions 0 and 1 use the named `NewProcessId`, `NewProcessName`, and creator `ProcessId` fields. Version 2 can also supply `ParentProcessName`. PIDs are decoded from hexadecimal. Executable names are limited to 255 characters and reduced to base names. Missing creator metadata remains null. Unknown versions, mismatched provider metadata, invalid required fields and malformed XML are rejected. XML parsing prohibits DTDs and external resolvers and caps the document at 65,536 characters. Full paths, computer names, account fields, SIDs, token details and command lines are excluded from the typed payload. Raw XML is transient and is never logged or stored.
 
-The V1 envelope uses `WINDOWS_SECURITY`, `SECURITY_EVENT_OBSERVED`, and `windows.eventlog.security`. It assigns a UUID to each emitted observation. The Windows record ID is a nullable decimal string and is meaningful only within its source log lifetime. Windows occurrence and agent observation are distinct UTC timestamps with millisecond precision. Backend ingestion time belongs to Prompt 27.
+The V1 envelope uses `WINDOWS_SECURITY`, `SECURITY_EVENT_OBSERVED`, and `windows.eventlog.security`. It assigns a UUID to each emitted observation. The Windows record ID is a nullable decimal string and is meaningful only within its source log lifetime. Windows occurrence and agent observation are distinct UTC timestamps with millisecond precision. PostgreSQL records a separate ingestion time. [Windows Security telemetry](windows-security-telemetry.md)
 
-The callback performs bounded synchronous processing and disposes each event record. Concurrent callbacks that cannot acquire the parser slot are dropped and counted. The subscription disposes its native watcher during cancellation or failure. Recoverable access and provider failures produce sanitized diagnostics and retry after one minute. The local sink logs only the producer ID, Windows event ID and version at Debug level. Production transmission and ingestion remain disabled.
+The callback performs bounded synchronous processing and disposes each event record. Concurrent callbacks that cannot acquire the parser slot are dropped and counted. The subscription disposes its native watcher during cancellation or failure. Recoverable access and provider failures produce sanitized diagnostics and retry after one minute. The sink logs only the producer ID, Windows event ID and version at Debug level before submitting to the shared worker.
 
 ## Verification
 

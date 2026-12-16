@@ -5,8 +5,10 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Guardian.Agent.Models;
 using Guardian.Agent.Services;
+using Guardian.Agent.Configuration;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 
 internal static class SecurityCollectorChecks
 {
@@ -50,6 +52,13 @@ internal static class SecurityCollectorChecks
         var shared = JsonNode.Parse(await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "telemetry-v1.json")))!["security"]!;
         json["eventId"] = shared["eventId"]!.DeepClone();
         Require(JsonNode.DeepEquals(json, shared), "The Security wire JSON differs from the shared fixture.");
+        var submission = new Submission();
+        var sink = new WindowsSecuritySubmissionSink(submission,
+            Options.Create(new SecurityMonitoringOptions { FixtureProcessName = "fixture.exe" }),
+            NullLogger<WindowsSecuritySubmissionSink>.Instance);
+        sink.Publish(envelope with { Payload = valid with { ProcessName = "unrelated.exe" } });
+        sink.Publish(envelope);
+        Require(submission.EventIds.SequenceEqual([envelope.EventId]), "Shared submission lost identity or admitted an unrelated fixture.");
         using var stopped = new CancellationTokenSource();
         stopped.Cancel();
         try
@@ -186,6 +195,17 @@ internal static class SecurityCollectorChecks
             if (!string.Equals(image, observation.Payload.ProcessName, StringComparison.OrdinalIgnoreCase)) return;
             Interlocked.Increment(ref Matches);
             Expected.TrySetResult(observation);
+        }
+    }
+
+    private sealed class Submission : ITelemetrySubmission
+    {
+        internal List<Guid> EventIds { get; } = [];
+
+        public bool TrySubmit<T>(TelemetryEnvelope<T> envelope)
+        {
+            EventIds.Add(envelope.EventId);
+            return true;
         }
     }
 }

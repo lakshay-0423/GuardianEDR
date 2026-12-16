@@ -587,6 +587,62 @@ test('network batch and single ingestion preserve immutable identities and owner
   assert.equal((await post(event)).status, 401);
 });
 
+test('Security events support all versions, immutable replay and owner-scoped four-family delivery', async () => {
+  const fixtures = require('./fixtures/telemetry-v1.json');
+  const agent = await newAgent();
+  const other = await newAgent();
+  const event = { ...fixtures.security, eventId: randomUUID() };
+  const send = (json, bearer = agent.agentToken, suffix = '') =>
+    request('/api/agent/events' + suffix, { method: 'POST', bearer, json });
+  const endpoint = await readEndpoint(agent.endpointId);
+  const expired = agentTokens.signAgentToken({ ...endpoint, endpointId: endpoint.id,
+    sessionId: agent.credentialSessionId, expiresIn: -1 });
+  assert.equal((await send(event, expired)).status, 401);
+  assert.equal((await send(event, userA.bearer)).status, 401);
+  assert.equal((await send(event, (await issue(userA)).token)).status, 401);
+  assert.equal((await send({ ...event, endpointId: other.endpointId })).status, 400);
+  const race = await Promise.all(Array.from({ length: 4 }, () => send(event)));
+  assert.deepEqual(race.map(({ status }) => status).sort(), [200, 200, 200, 201]);
+  const saved = await prisma.event.findFirstOrThrow({ where: { endpointId: agent.endpointId, producerEventId: event.eventId } });
+  assert.deepEqual(saved.payload, event.payload);
+  assert.equal(saved.category, 'WINDOWS_SECURITY');
+  assert.ok(saved.createdAt > saved.occurredAt);
+  assert.equal((await send({ ...event, payload: { ...event.payload, processId: 43 } })).status, 409);
+  assert.deepEqual(await prisma.event.findUniqueOrThrow({ where: { id: saved.id } }), saved);
+  assert.equal((await send(event, other.agentToken)).status, 201);
+  for (const payload of [
+    { eventId: 4624 }, { eventVersion: 3 }, { processId: 0 }, { processId: '42' }, { recordId: 123 },
+    { processName: undefined }, { processName: 'x'.repeat(256) }, { observedAt: '2025-01-02T03:04:05+01:00' },
+    { parentProcessId: -1 }, { rawXml: '<Event/>' }, { commandLine: 'synthetic' }, { accountName: 'synthetic' },
+  ]) assert.equal((await send({ ...event, payload: { ...event.payload, ...payload } })).status, 400);
+  for (const override of [{ schemaVersion: 2 }, { source: 'windows.wmi' }, { category: 'PROCESS' }, { occurredAt: 'bad' }])
+    assert.equal((await send({ ...event, ...override })).status, 400);
+  const versions = [0, 1].map((eventVersion) => ({ ...event, eventId: randomUUID(),
+    payload: { ...event.payload, eventVersion, parentProcessName: null, recordId: '18446744073709551615' } }));
+  const mixed = [...Object.entries(fixtures).filter(([key]) => key !== 'security')
+    .map(([, value]) => ({ ...value, eventId: randomUUID() })), ...versions, event,
+    { ...event, eventId: randomUUID(), payload: { ...event.payload, eventId: 4625 } }];
+  const batch = await send({ events: mixed }, agent.agentToken, '/batch');
+  assert.equal(batch.status, 200);
+  assert.deepEqual(batch.body.data.results.map(({ status }) => status),
+    ['accepted', 'accepted', 'accepted', 'accepted', 'accepted', 'duplicate', 'rejected']);
+  assert.deepEqual(batch.body.data.results.map(({ eventId }) => eventId), mixed.map(({ eventId }) => eventId));
+  const rows = await prisma.event.findMany({ where: { endpointId: agent.endpointId } });
+  assert.deepEqual(new Set(rows.map(({ category }) => category)), new Set(['PROCESS', 'FILE', 'NETWORK', 'WINDOWS_SECURITY']));
+  for (const version of versions) assert.deepEqual(rows.find(({ producerEventId }) => producerEventId === version.eventId).payload, version.payload);
+  const query = `/api/events?category=WINDOWS_SECURITY&eventType=SECURITY_EVENT_OBSERVED&endpointId=${agent.endpointId}`;
+  const owned = await request(query, { bearer: userA.bearer });
+  assert.equal(owned.body.data.pagination.total, 3);
+  assert.deepEqual(owned.body.data.events.find(({ id }) => id === saved.id).payload, event.payload);
+  assert.equal((await request(query, { bearer: userB.bearer })).body.data.pagination.total, 0);
+  const ownerless = await prisma.endpoint.create({ data: asEndpoint(inventory()) });
+  await prisma.event.create({ data: { endpointId: ownerless.id, schemaVersion: 1, producerEventId: event.eventId,
+    category: event.category, eventType: event.eventType, source: event.source, occurredAt: saved.occurredAt, payload: event.payload } });
+  assert.equal((await request(query.replace(agent.endpointId, ownerless.id), { bearer: userA.bearer })).body.data.pagination.total, 0);
+  assert.equal((await manage(userA, agent.endpointId, 'revoke')).status, 200);
+  assert.equal((await send(event)).status, 401);
+});
+
 test('batch ingestion acknowledges committed items, rejects conflicts and preserves endpoint isolation', async () => {
   const sample = { ...require('./fixtures/telemetry-v1.json').process, eventId: randomUUID() };
   const agent = await newAgent();

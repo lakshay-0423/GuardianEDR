@@ -10,11 +10,18 @@ internal interface IWindowsSecuritySink
     void Publish(TelemetryEnvelope<WindowsSecurityEventPayload> observation);
 }
 
-internal sealed class LocalWindowsSecuritySink(ILogger<LocalWindowsSecuritySink> logger) : IWindowsSecuritySink
+internal sealed class WindowsSecuritySubmissionSink(ITelemetrySubmission submission, IOptions<SecurityMonitoringOptions> options,
+    ILogger<WindowsSecuritySubmissionSink> logger) : IWindowsSecuritySink
 {
-    public void Publish(TelemetryEnvelope<WindowsSecurityEventPayload> observation) =>
+    public void Publish(TelemetryEnvelope<WindowsSecurityEventPayload> observation)
+    {
+        var fixture = options.Value.FixtureProcessName;
+        if (fixture is not null && !string.Equals(fixture, observation.Payload.ProcessName, StringComparison.OrdinalIgnoreCase))
+            return;
         logger.LogDebug("Security observation {EventId} for Windows event {WindowsEventId} version {Version}",
             observation.EventId, observation.Payload.EventId, observation.Payload.EventVersion);
+        submission.TrySubmit(observation);
+    }
 }
 
 internal sealed class WindowsSecuritySubscription(IWindowsSecuritySink sink, ILogger<WindowsSecuritySubscription> logger,

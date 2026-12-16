@@ -27,13 +27,13 @@ The [shared v1 fixtures](../backend/test/fixtures/telemetry-v1.json) document JS
 | `PROCESS` | `PROCESS_STARTED`, `PROCESS_TERMINATED` | `windows.wmi`, `windows.process_snapshot` | Enabled |
 | `FILE` | `FILE_CREATED`, `FILE_MODIFIED`, `FILE_DELETED`, `FILE_RENAMED` | `windows.filesystemwatcher` | Enabled |
 | `NETWORK` | `NETWORK_CONNECTION_OBSERVED` | `windows.network` | Enabled |
-| `WINDOWS_SECURITY` | `SECURITY_EVENT_OBSERVED` | `windows.eventlog.security` local collector | Disabled |
+| `WINDOWS_SECURITY` | `SECURITY_EVENT_OBSERVED` | `windows.eventlog.security` | Enabled for event 4688 |
 
 The process collector assigns a random UUID during observation creation. A correlated stop gets its own UUID even when it reuses start metadata. Queueing, repeated serialization and credential renewal reuse the same observation. Collector adapters assign the source, which communicates provenance and provides no attestation of endpoint integrity. Missing process strings and parent identity use explicit nulls. Process IDs are positive signed 32-bit integers. Names and usernames allow up to 255 characters. Executable paths and command lines allow up to 32,767 characters.
 
 File mapping uses `path`, `fileName`, `extension`, `fileSizeBytes`, and `previousPath`. Rename uses `previousPath` for the old path and `path` for the new path. Other operations use a null previous path. The envelope carries file metadata. Network ingestion requires `observationKind`, `addressFamily`, nullable TCP `state`, and nullable `processName` alongside the endpoint fields, protocol, PID and direction. UDP endpoints and TCP listeners have null remote fields. Direction is null. Scoped IPv6 addresses retain their numeric scope. See [network ingestion](network-telemetry.md).
 
-Windows Security collection supports Security event 4688 from `Microsoft-Windows-Security-Auditing`, versions 0–2. The local payload contains the record ID when available, event version, process PID and executable base name, optional creator PID and base name, and UTC observation time. The envelope occurrence time comes from Windows. The production validator continues to reject this category. [Windows Security collector contract](windows-security-collector.md)
+Windows Security collection supports Security event 4688 from `Microsoft-Windows-Security-Auditing`, versions 0–2. The payload contains the record ID when available, event version, process PID and executable base name, optional creator PID and base name, and UTC observation time. The envelope occurrence time comes from Windows. The production validator rejects other Security event IDs. [Windows Security telemetry](windows-security-telemetry.md)
 
 ## Timestamps and persistence
 

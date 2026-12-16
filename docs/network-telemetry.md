@@ -6,7 +6,7 @@ The strict V1 envelope uses category `NETWORK`, type `NETWORK_CONNECTION_OBSERVE
 
 ## Delivery and access
 
-The collector passes the envelope to the [shared R10 worker](telemetry-delivery.md). The bounded queue reports refused admissions. A record becomes recoverable after the endpoint-bound DPAPI spool accepts it. Its producer UUID survives batching, retry, credential renewal, process restart and replay after a lost acknowledgment. The existing authenticated single and batch routes use the same category registry. Batches can contain process, file and network records. Invalid records receive individual permanent outcomes. Windows Security remains disabled.
+The collector passes the envelope to the [shared R10 worker](telemetry-delivery.md). The bounded queue reports refused admissions. A record becomes recoverable after the endpoint-bound DPAPI spool accepts it. Its producer UUID survives batching, retry, credential renewal, process restart and replay after a lost acknowledgment. The existing authenticated single and batch routes use the same category registry. Batches can contain process, file, network and supported Windows Security records. Invalid records receive individual permanent outcomes.
 
 The shared PostgreSQL `Event` table derives endpoint identity from authenticated credentials and ingestion time from the server. The endpoint and producer UUID namespace gives identical replays a duplicate acknowledgment. Conflicting content leaves the original row immutable. `GET /api/events?category=NETWORK` and `GET /api/endpoints/:id/events` expose the payload to the owner. The existing process and file pages keep their category filters.
 

@@ -20,7 +20,7 @@ const listEventLogs = async (userId, {
   const where = {
     ...(eventType ? { eventType } : {}),
     ...((from || to) && { occurredAt: { gte: from, lt: to } }),
-    ...((category === 'FILE' || category === 'NETWORK') && { category }),
+    ...(category && category !== 'PROCESS' && { category }),
     ...(category === 'PROCESS' && {
       OR: [{ category: 'PROCESS' }, { category: null, eventType: { in: processTypes } }],
     }),

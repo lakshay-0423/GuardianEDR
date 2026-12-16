@@ -3,7 +3,7 @@ const { test } = require('node:test');
 const { agentTelemetrySchema, normalizedSchema } = require('../src/validations/telemetry.validation');
 const { process: event, file, network, security } = require('./fixtures/telemetry-v1.json');
 
-test('v1 accepts shared C# contracts and keeps Windows Security ingestion disabled', () => {
+test('v1 accepts the four shared C# contracts and rejects unsupported Security data', () => {
   const legacyNetwork = {
     ...event, category: 'NETWORK', eventType: 'NETWORK_CONNECTION_OBSERVED', source: 'windows.network',
     payload: { localAddress: '::1', localPort: 0, remoteAddress: null, remotePort: null,
@@ -15,7 +15,7 @@ test('v1 accepts shared C# contracts and keeps Windows Security ingestion disabl
   assert.deepEqual(agentTelemetrySchema.parse(network).payload, network.payload);
   assert.equal(agentTelemetrySchema.safeParse(legacyNetwork).success, false);
   assert.deepEqual(synthetic.parse(security).payload, security.payload);
-  assert.equal(agentTelemetrySchema.safeParse(security).success, false);
+  assert.deepEqual(agentTelemetrySchema.parse(security).payload, security.payload);
   assert.equal(synthetic.safeParse({ ...file, payload: { ...file.payload, previousPath: null } }).success, false);
   assert.equal(synthetic.safeParse({ ...network, payload: { ...network.payload, localAddress: 'invalid', localPort: 65536 } }).success, false);
   assert.equal(synthetic.safeParse({ ...security, payload: { ...security.payload, recordId: 'invalid', rawXml: '<event/>' } }).success, false);
