@@ -26,12 +26,12 @@ The [shared v1 fixtures](../backend/test/fixtures/telemetry-v1.json) document JS
 |---|---|---|---|
 | `PROCESS` | `PROCESS_STARTED`, `PROCESS_TERMINATED` | `windows.wmi`, `windows.process_snapshot` | Enabled |
 | `FILE` | `FILE_CREATED`, `FILE_MODIFIED`, `FILE_DELETED`, `FILE_RENAMED` | `windows.filesystemwatcher` | Enabled |
-| `NETWORK` | `NETWORK_CONNECTION_OBSERVED` | `windows.network` local collector | Disabled |
+| `NETWORK` | `NETWORK_CONNECTION_OBSERVED` | `windows.network` | Enabled |
 | `WINDOWS_SECURITY` | `SECURITY_EVENT_OBSERVED` | `windows.eventlog.security` reserved | Disabled |
 
 The process collector assigns a random UUID during observation creation. A correlated stop gets its own UUID even when it reuses start metadata. Queueing, repeated serialization and credential renewal reuse the same observation. Collector adapters assign the source, which communicates provenance and provides no attestation of endpoint integrity. Missing process strings and parent identity use explicit nulls. Process IDs are positive signed 32-bit integers. Names and usernames allow up to 255 characters. Executable paths and command lines allow up to 32,767 characters.
 
-File mapping uses `path`, `fileName`, `extension`, `fileSizeBytes`, and `previousPath`. Rename uses `previousPath` for the old path and `path` for the new path. Other operations use a null previous path. The envelope carries file metadata. The local network collector adds `observationKind`, `addressFamily`, nullable TCP `state`, and nullable `processName`. The V1 validator keeps these additions optional for existing provisional fixtures. UDP endpoints and TCP listeners have null remote fields. Direction is null. Scoped IPv6 addresses retain their numeric scope. See the [Windows network collector contract](network-collector.md).
+File mapping uses `path`, `fileName`, `extension`, `fileSizeBytes`, and `previousPath`. Rename uses `previousPath` for the old path and `path` for the new path. Other operations use a null previous path. The envelope carries file metadata. Network ingestion requires `observationKind`, `addressFamily`, nullable TCP `state`, and nullable `processName` alongside the endpoint fields, protocol, PID and direction. UDP endpoints and TCP listeners have null remote fields. Direction is null. Scoped IPv6 addresses retain their numeric scope. See [network ingestion](network-telemetry.md).
 
 The Windows Security proposal supports the Security channel, bounded provider and computer strings, a uint32 event ID and nullable decimal uint64 record ID. Arbitrary XML and raw log dumps are outside the contract.
 

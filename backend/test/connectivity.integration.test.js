@@ -257,6 +257,25 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
   assert.equal(foreign.messages.some((message) => message.endpointId === endpoint.id), false);
   if (process.env.GUARDIAN_COLLECTOR_FIXTURE === '1') {
     assert.equal((await stop())[0], 0);
+    const networkFixture = process.env.GUARDIAN_NETWORK_FIXTURE === '1' && spawn(process.execPath, ['-e', `
+      const { createServer } = require('node:net');
+      process.on('message', (host) => {
+        const socket = createServer();
+        socket.listen(0, host, () => process.send(socket.address().port));
+      });
+    `], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'], windowsHide: true });
+    if (networkFixture) {
+      const exited = once(networkFixture, 'exit');
+      t.after(async () => {
+        if (networkFixture.exitCode === null) networkFixture.kill();
+        await exited;
+      });
+    }
+    const listen = async (host) => {
+      const port = once(networkFixture, 'message');
+      networkFixture.send(host);
+      return (await port)[0];
+    };
     const marker = `guardianfixture${randomUUID().replaceAll('-', '').slice(0, 12)}`;
     const image = path.join(storage, `${marker}.exe`);
     await copyFile(path.join(process.env.SystemRoot, 'System32', 'cmd.exe'), image);
@@ -269,6 +288,11 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
       GUARDIAN_AGENT_FileMonitoring__MonitorTemporaryDirectory: 'false',
       GUARDIAN_AGENT_FileMonitoring__IncludeSubdirectories: 'true',
       GUARDIAN_AGENT_FileMonitoring__AdditionalPaths__0: storage,
+      ...(networkFixture && {
+        GUARDIAN_AGENT_NetworkMonitoring__Enabled: 'true',
+        GUARDIAN_AGENT_NetworkMonitoring__IntervalSeconds: '1',
+        GUARDIAN_AGENT_NetworkMonitoring__LoopbackFixtureProcessId: String(networkFixture.pid),
+      }),
     };
     await start(processOptions);
     const before = await read();
@@ -312,6 +336,24 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
 
     const spool = path.join(agentStorage, 'telemetry');
     const records = async () => (await readdir(spool)).filter((name) => name.endsWith('.evt')).sort();
+    const checkNetwork = (event, address, port) => {
+      assert.equal(event.source, 'windows.network');
+      assert.equal(event.endpointId, endpoint.id);
+      assert.equal(event.payload.localAddress, address);
+      assert.equal(event.payload.localPort, port);
+      assert.equal(event.payload.processId, networkFixture.pid);
+      assert.equal(event.payload.observationKind, 'TCP_LISTENER');
+      assert.equal(event.payload.remoteAddress, null);
+      assert.equal(event.payload.remotePort, null);
+      assert.equal(event.payload.direction, null);
+    };
+    if (networkFixture) {
+      const port = await listen('127.0.0.1');
+      const observed = await wait('native IPv4 listener persisted through shared delivery', () =>
+        prisma.event.findFirst({ where: { endpointId: endpoint.id, category: 'NETWORK' } }));
+      checkNetwork(observed, '127.0.0.1', port);
+    }
+    const initialCount = networkFixture ? 3 : 2;
     await wait('initial collector records acknowledged locally', async () => (await records()).length === 0);
     unavailable = true;
     loseNextBatch = true;
@@ -344,9 +386,15 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
     await fileStep('file modification durably queued', () => appendFile(createdPath, '\nfixture update'));
     await fileStep('file rename durably queued', () => rename(createdPath, renamedPath));
     await fileStep('file deletion durably queued', () => unlink(renamedPath));
+    let outageNetworkPort;
+    if (networkFixture) {
+      await fileStep('native IPv6 listener durably queued during outage', async () => {
+        outageNetworkPort = await listen('::1');
+      });
+    }
     await delay(800);
     pending = await records();
-    assert.equal(await prisma.event.count(), 2);
+    assert.equal(await prisma.event.count(), initialCount);
     const pendingBytes = (await Promise.all(pending.map(async (name) => (await stat(path.join(spool, name))).size)))
       .reduce((sum, size) => sum + size, 0);
     t.diagnostic(`outage spool: ${pending.length} records, ${pendingBytes} protected bytes`);
@@ -372,12 +420,26 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
     await wait('duplicates acknowledged and restarted spool drained', async () =>
       lostBatch.every((id) => replayed.has(id)) && (await records()).length === 0);
     const recovered = await prisma.event.findMany({ where: { endpointId: endpoint.id } });
-    assert.equal(recovered.length, 2 + pending.length);
+    assert.equal(recovered.length, initialCount + pending.length);
     assert.equal(new Set(recovered.map(({ producerEventId }) => producerEventId)).size, recovered.length);
     const files = recovered.filter(({ category }) => category === 'FILE');
     assert.ok(files.length >= 4);
     assert.deepEqual(new Set(recovered.filter(({ producerEventId }) => lostBatch.includes(producerEventId))
-      .map(({ category }) => category)), new Set(['PROCESS', 'FILE']));
+      .map(({ category }) => category)), new Set(networkFixture ? ['PROCESS', 'FILE', 'NETWORK'] : ['PROCESS', 'FILE']));
+    if (networkFixture) {
+      const network = recovered.filter(({ category }) => category === 'NETWORK');
+      assert.equal(network.length, 2);
+      const outage = network.find(({ payload }) => payload.localAddress === '::1');
+      checkNetwork(outage, '::1', outageNetworkPort);
+      assert.ok(pending.includes(outage.producerEventId.replaceAll('-', '') + '.evt'));
+      const query = '/api/events?category=NETWORK&eventType=NETWORK_CONNECTION_OBSERVED';
+      const owned = await call(query, { bearer: owner.bearer });
+      assert.equal(owned.pagination.total, 2);
+      assert.deepEqual(owned.events.find(({ producerEventId }) => producerEventId === outage.producerEventId).payload, outage.payload);
+      assert.equal((await call(query + '&endpointId=' + endpoint.id, { bearer: foreign.bearer })).pagination.total, 0);
+      const endpointEvents = await call(`/api/endpoints/${endpoint.id}/events`, { bearer: owner.bearer });
+      assert.ok(endpointEvents.events.some(({ producerEventId }) => producerEventId === outage.producerEventId));
+    }
     for (const file of files) {
       assert.equal(file.source, 'windows.filesystemwatcher');
       assert.ok([createdPath, renamedPath].includes(file.payload.path), 'Unexpected observation, possibly an internal-storage feedback event');

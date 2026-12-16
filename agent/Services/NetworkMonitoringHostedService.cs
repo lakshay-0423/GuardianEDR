@@ -12,12 +12,16 @@ internal interface INetworkTelemetrySink
     void Publish(TelemetryEnvelope<NetworkEventPayload> observation);
 }
 
-internal sealed class LocalNetworkTelemetryLogger(ILogger<LocalNetworkTelemetryLogger> logger) : INetworkTelemetrySink
+internal sealed class NetworkTelemetrySubmissionSink(ILogger<NetworkTelemetrySubmissionSink> logger,
+    ITelemetrySubmission submission) : INetworkTelemetrySink
 {
     public void Publish(TelemetryEnvelope<NetworkEventPayload> observation)
     {
         logger.LogDebug("Network observation {EventId} {Kind} {State}", observation.EventId,
             observation.Payload.ObservationKind, observation.Payload.State);
+        // Delivery itself opens sockets. Only omit TCP observations owned by this agent process.
+        if (observation.Payload.Protocol == "TCP" && observation.Payload.ProcessId == Environment.ProcessId) return;
+        submission.TrySubmit(observation);
     }
 }
 

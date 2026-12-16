@@ -36,7 +36,9 @@ internal sealed class WindowsNetworkProvider(NetworkMonitoringOptions options) :
             if (options.IncludeIPv4) ReadTable(rows, protocol, InternetFamily.IPv4, cancellation);
             if (options.IncludeIPv6) ReadTable(rows, protocol, InternetFamily.IPv6, cancellation);
         }
-        return rows;
+        if (options.LoopbackFixtureProcessId is not int fixturePid) return rows;
+        return rows.Where(row => row.Key.ProcessId == fixturePid && IPAddress.IsLoopback(row.Key.LocalAddress)
+            && (row.Key.RemoteAddress is null || IPAddress.IsLoopback(row.Key.RemoteAddress))).ToArray();
     }
 
     private void ReadTable(List<NetworkObservation> rows, NetworkProtocol protocol, InternetFamily family, CancellationToken cancellation)

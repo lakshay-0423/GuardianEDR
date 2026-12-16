@@ -23,7 +23,11 @@ const fileFields = {
 const filePayload = z.object({ ...fileFields, previousPath: z.null() }).strict();
 const fileDelete = z.object({ ...fileFields, fileSizeBytes: z.null(), previousPath: z.null() }).strict();
 const fileRename = z.object({ ...fileFields, previousPath: fileFields.path }).strict();
-const address = z.string().max(64).refine((value) => isIP(value) !== 0, 'Expected IP address');
+const address = z.string().max(64).refine((value) => {
+  if (isIP(value) === 0) return false;
+  const scope = value.split('%')[1];
+  return scope === undefined || (/^[0-9]{1,10}$/.test(scope) && Number(scope) <= 4294967295);
+}, 'Expected an IP address with an optional numeric Windows scope');
 const port = z.number().int().min(0).max(65535);
 const networkPayload = z.object({
   localAddress: address,
@@ -31,14 +35,24 @@ const networkPayload = z.object({
   remoteAddress: address.nullable(),
   remotePort: port.nullable(),
   protocol: z.enum(['TCP', 'UDP']),
-  direction: z.enum(['INBOUND', 'OUTBOUND']).nullable(),
+  direction: z.null(),
   processId: pid.nullable(),
-  observationKind: z.enum(['TCP_LISTENER', 'TCP_CONNECTION', 'UDP_ENDPOINT']).optional(),
+  observationKind: z.enum(['TCP_LISTENER', 'TCP_CONNECTION', 'UDP_ENDPOINT']),
   state: z.enum(['Closed', 'Listen', 'SynSent', 'SynReceived', 'Established', 'FinWait1', 'FinWait2',
-    'CloseWait', 'Closing', 'LastAck', 'TimeWait', 'DeleteTcb']).nullable().optional(),
-  processName: nullableText(255).optional(),
-  addressFamily: z.enum(['IPv4', 'IPv6']).optional(),
-}).strict();
+    'CloseWait', 'Closing', 'LastAck', 'TimeWait', 'DeleteTcb']).nullable(),
+  processName: nullableText(255),
+  addressFamily: z.enum(['IPv4', 'IPv6']),
+}).strict().refine((item) => {
+  const family = item.addressFamily === 'IPv4' ? 4 : 6;
+  if (isIP(item.localAddress) !== family || (item.remoteAddress !== null && isIP(item.remoteAddress) !== family)
+    || (item.remoteAddress === null) !== (item.remotePort === null)
+    || (item.processId === null && item.processName !== null)) return false;
+  if (item.observationKind === 'UDP_ENDPOINT')
+    return item.protocol === 'UDP' && item.state === null && item.remoteAddress === null;
+  if (item.protocol !== 'TCP') return false;
+  if (item.observationKind === 'TCP_LISTENER') return item.state === 'Listen' && item.remoteAddress === null;
+  return item.state !== 'Listen' && item.remotePort !== 0;
+}, 'Network payload conflicts with the Windows observation contract');
 const securityPayload = z.object({
   channel: z.literal('Security'),
   provider: z.string().min(1).pipe(boundedText(255)),
@@ -64,7 +78,7 @@ const registry = new Map([[1, new Map([
     ]),
   }],
   ['NETWORK', {
-    enabled: false, sources: ['windows.network'],
+    enabled: true, sources: ['windows.network'],
     types: new Map([['NETWORK_CONNECTION_OBSERVED', networkPayload]]),
   }],
   ['WINDOWS_SECURITY', {

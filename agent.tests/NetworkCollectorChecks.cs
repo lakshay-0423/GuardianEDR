@@ -66,6 +66,13 @@ internal static class NetworkCollectorChecks
             EventType: TelemetryEventType.NETWORK_CONNECTION_OBSERVED, Source: "windows.network",
             Payload: { Direction: null, ObservationKind: "TCP_CONNECTION", AddressFamily: "IPv6" } } &&
             sink.Events[0].OccurredAt.Kind == DateTimeKind.Utc, "Invalid normalized envelope.");
+        var submitted = new Submission();
+        var production = new NetworkTelemetrySubmissionSink(NullLogger<NetworkTelemetrySubmissionSink>.Instance, submitted);
+        var eventToSubmit = sink.Events[0];
+        production.Publish(eventToSubmit with { Payload = eventToSubmit.Payload with { ProcessId = Environment.ProcessId } });
+        production.Publish(eventToSubmit);
+        Require(submitted.EventIds.SequenceEqual([eventToSubmit.EventId]),
+            "Agent TCP exclusion suppressed another process or changed the accepted producer identity.");
         using var stopped = new CancellationTokenSource();
         stopped.Cancel();
         try
@@ -146,6 +153,10 @@ internal static class NetworkCollectorChecks
                     item.Payload.LocalAddress == address.ToString() && item.Payload.RemoteAddress == address.ToString() &&
                     item.Payload.State == "Established" && item.Payload.ProcessId == Environment.ProcessId &&
                     item.Payload.Direction is null), "Established TCP metadata differs from its loopback fixture.");
+            var delivery = new Submission();
+            var production = new NetworkTelemetrySubmissionSink(NullLogger<NetworkTelemetrySubmissionSink>.Instance, delivery);
+            foreach (var observed in sink.Events) production.Publish(observed);
+            Require(delivery.EventIds.Count == 0, "A native TCP observation owned by the collecting process reached delivery.");
             collector.Poll(token);
             Require(sink.Events.Count == 2, "An unchanged native snapshot emitted duplicate events.");
         }
@@ -193,6 +204,16 @@ internal static class NetworkCollectorChecks
     {
         public List<TelemetryEnvelope<NetworkEventPayload>> Events { get; } = [];
         public void Publish(TelemetryEnvelope<NetworkEventPayload> observation) => Events.Add(observation);
+    }
+
+    private sealed class Submission : ITelemetrySubmission
+    {
+        public List<Guid> EventIds { get; } = [];
+        public bool TrySubmit<T>(TelemetryEnvelope<T> envelope)
+        {
+            EventIds.Add(envelope.EventId);
+            return true;
+        }
     }
 
     private sealed class TestProvider : INetworkObservationProvider

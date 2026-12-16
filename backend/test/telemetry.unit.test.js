@@ -3,7 +3,7 @@ const { test } = require('node:test');
 const { agentTelemetrySchema, normalizedSchema } = require('../src/validations/telemetry.validation');
 const { process: event, file, network } = require('./fixtures/telemetry-v1.json');
 
-test('v1 accepts shared C# contracts and validates provisional families without enabling ingestion', () => {
+test('v1 accepts shared C# contracts and keeps Windows Security ingestion disabled', () => {
   const legacyNetwork = {
     ...event, category: 'NETWORK', eventType: 'NETWORK_CONNECTION_OBSERVED', source: 'windows.network',
     payload: { localAddress: '::1', localPort: 0, remoteAddress: null, remotePort: null,
@@ -16,14 +16,30 @@ test('v1 accepts shared C# contracts and validates provisional families without 
   const synthetic = normalizedSchema(false);
   assert.equal(agentTelemetrySchema.parse(event).occurredAt.toISOString(), event.occurredAt);
   assert.deepEqual(agentTelemetrySchema.parse(file).payload, file.payload);
-  for (const candidate of [network, legacyNetwork, security]) {
-    assert.deepEqual(synthetic.parse(candidate).payload, candidate.payload);
-    assert.equal(agentTelemetrySchema.safeParse(candidate).success, false);
-  }
+  assert.deepEqual(agentTelemetrySchema.parse(network).payload, network.payload);
+  assert.equal(agentTelemetrySchema.safeParse(legacyNetwork).success, false);
+  assert.deepEqual(synthetic.parse(security).payload, security.payload);
+  assert.equal(agentTelemetrySchema.safeParse(security).success, false);
   assert.equal(synthetic.safeParse({ ...file, payload: { ...file.payload, previousPath: null } }).success, false);
   assert.equal(synthetic.safeParse({ ...network, payload: { ...network.payload, localAddress: 'invalid', localPort: 65536 } }).success, false);
   assert.equal(synthetic.safeParse({ ...security, payload: { ...security.payload, recordId: 'invalid', rawXml: '<event/>' } }).success, false);
   assert.equal(synthetic.safeParse({ ...security, payload: { ...security.payload, recordId: '18446744073709551616' } }).success, false);
+});
+
+test('network validation enforces IP families, nullability and provider-specific observation semantics', () => {
+  const payload = { ...network.payload, addressFamily: 'IPv4', localAddress: '127.0.0.1',
+    localPort: 43000, protocol: 'TCP', observationKind: 'TCP_CONNECTION', state: 'Established',
+    remoteAddress: '127.0.0.1', remotePort: 1234 };
+  assert.deepEqual(agentTelemetrySchema.parse({ ...network, payload }).payload, payload);
+  for (const overrides of [
+    { protocol: 'ICMP' }, { localAddress: 'invalid' }, { localPort: -1 }, { remotePort: 65536 },
+    { addressFamily: 'IPv6' }, { remoteAddress: '::1' }, { remotePort: null }, { direction: 'OUTBOUND' },
+    { observationKind: 'TCP_LISTENER', state: 'Listen' }, { state: 'Listen' }, { arbitrary: 1 },
+    { processId: null, processName: 'fixture' }, { state: undefined }, { localPort: NaN },
+  ]) assert.equal(agentTelemetrySchema.safeParse({ ...network, payload: { ...payload, ...overrides } }).success, false);
+  for (const overrides of [{ eventType: 'FILE_CREATED' }, { source: 'windows.wmi' }, { schemaVersion: 2 },
+    { occurredAt: '2025-01-02T03:04:05+01:00' }, { ownerId: event.eventId }])
+    assert.equal(agentTelemetrySchema.safeParse({ ...network, ...overrides }).success, false);
 });
 
 test('strict envelopes reject invalid identity, contracts, timestamps and payloads', () => {

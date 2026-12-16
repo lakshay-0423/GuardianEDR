@@ -60,10 +60,12 @@ builder.Services.AddOptions<NetworkMonitoringOptions>()
     .ValidateDataAnnotations()
     .Validate(options => !options.Enabled || ((options.IncludeTcp || options.IncludeUdp)
         && (options.IncludeIPv4 || options.IncludeIPv6)), "Enabled network monitoring requires a protocol and an address family.")
+    .Validate(options => options.LoopbackFixtureProcessId is null || builder.Environment.IsDevelopment(),
+        "The network fixture filter requires Development.")
     .ValidateOnStart();
 builder.Services.AddSingleton<INetworkObservationProvider>(services =>
     new WindowsNetworkProvider(services.GetRequiredService<IOptions<NetworkMonitoringOptions>>().Value));
-builder.Services.AddSingleton<INetworkTelemetrySink, LocalNetworkTelemetryLogger>();
+builder.Services.AddSingleton<INetworkTelemetrySink, NetworkTelemetrySubmissionSink>();
 builder.Services.AddSingleton<NetworkCollector>();
 
 builder.Services.AddSingleton<ISystemInformationCollector, SystemInformationCollector>();

@@ -520,6 +520,47 @@ test('file events persist immutably through both ingestion routes and owner-scop
   assert.equal((await post('', file)).status, 401);
 });
 
+test('network batch and single ingestion preserve immutable identities and owner isolation', async () => {
+  const fixtures = require('./fixtures/telemetry-v1.json');
+  const event = { ...fixtures.network, eventId: randomUUID() };
+  const agent = await newAgent();
+  const other = await newAgent();
+  const post = (json, bearer = agent.agentToken, suffix = '') =>
+    request('/api/agent/events' + suffix, { method: 'POST', bearer, json });
+  const endpoint = await readEndpoint(agent.endpointId);
+  const expired = agentTokens.signAgentToken({ ...endpoint, endpointId: endpoint.id,
+    sessionId: agent.credentialSessionId, expiresIn: -1 });
+  assert.equal((await post(event, expired)).status, 401);
+  assert.equal((await post(event, userA.bearer)).status, 401);
+  assert.equal((await post({ ...event, endpointId: other.endpointId })).status, 400);
+  const concurrent = await Promise.all(Array.from({ length: 5 }, () => post(event)));
+  assert.deepEqual(concurrent.map(({ status }) => status).sort(), [200, 200, 200, 200, 201]);
+  const [saved] = await prisma.event.findMany({ where: { endpointId: agent.endpointId, producerEventId: event.eventId } });
+  assert.deepEqual(saved.payload, event.payload);
+  assert.equal(saved.category, 'NETWORK');
+  assert.ok(+saved.createdAt > +saved.occurredAt);
+  assert.equal((await post({ ...event, payload: { ...event.payload, localPort: 1234 } })).status, 409);
+  assert.deepEqual(await prisma.event.findUniqueOrThrow({ where: { id: saved.id } }), saved);
+  assert.equal((await post(event, other.agentToken)).status, 201);
+  const batch = await post({ events: [
+    event, { ...fixtures.process, eventId: randomUUID() }, { ...fixtures.file, eventId: randomUUID() },
+    { ...event, eventId: randomUUID() },
+    { ...event, eventId: randomUUID(), payload: { ...event.payload, remotePort: 1234 } },
+    { ...event, eventId: randomUUID(), category: 'WINDOWS_SECURITY', source: 'windows.eventlog.security',
+      eventType: 'SECURITY_EVENT_OBSERVED', payload: { channel: 'Security', provider: 'Fixture',
+        eventId: 4624, recordId: null, computerName: null } },
+  ] }, agent.agentToken, '/batch');
+  assert.equal(batch.status, 200);
+  assert.deepEqual(batch.body.data.results.map(({ status }) => status),
+    ['duplicate', 'accepted', 'accepted', 'accepted', 'rejected', 'rejected']);
+  const query = `/api/events?category=NETWORK&endpointId=${agent.endpointId}`;
+  assert.equal((await request(query, { bearer: userA.bearer })).body.data.pagination.total, 2);
+  assert.equal((await request(query, { bearer: userB.bearer })).body.data.pagination.total, 0);
+  assert.equal((await request(query, { bearer: agent.agentToken })).status, 401);
+  assert.equal((await manage(userA, agent.endpointId, 'revoke')).status, 200);
+  assert.equal((await post(event)).status, 401);
+});
+
 test('batch ingestion acknowledges committed items, rejects conflicts and preserves endpoint isolation', async () => {
   const sample = { ...require('./fixtures/telemetry-v1.json').process, eventId: randomUUID() };
   const agent = await newAgent();

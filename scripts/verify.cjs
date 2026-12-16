@@ -98,6 +98,12 @@ const modes = {
     buildAgent();
     collectorAgent('Native Windows network collector', 'network collector');
   },
+  'network:ingestion': async () => {
+    if (!windows) throw new Error('Native network delivery verification requires Windows');
+    buildBackend(); buildFrontend(); buildAgent();
+    process.env.GUARDIAN_NETWORK_FIXTURE = '1';
+    await integration([collectors]);
+  },
   server: async () => { buildBackend(); unit(); await integration([enrollment, rest, socket]); },
   all: async () => {
     if (!windows) throw new Error('The general regression suite requires Windows. Use server, frontend and browser separately on Linux.');
