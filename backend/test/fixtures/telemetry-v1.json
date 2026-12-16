@@ -51,5 +51,25 @@
       "processName": null,
       "addressFamily": "IPv6"
     }
+  },
+  "security": {
+    "eventId": "ee307964-96cc-4a44-a334-fd475b4b2a0c",
+    "schemaVersion": 1,
+    "category": "WINDOWS_SECURITY",
+    "eventType": "SECURITY_EVENT_OBSERVED",
+    "source": "windows.eventlog.security",
+    "occurredAt": "2025-01-02T03:04:05.123Z",
+    "payload": {
+      "channel": "Security",
+      "provider": "Microsoft-Windows-Security-Auditing",
+      "eventId": 4688,
+      "recordId": "123",
+      "eventVersion": 2,
+      "processId": 42,
+      "processName": "fixture.exe",
+      "parentProcessId": 12,
+      "parentProcessName": "fixture-parent.exe",
+      "observedAt": "2025-01-02T03:04:06.123Z"
+    }
   }
 }

@@ -67,6 +67,11 @@ builder.Services.AddSingleton<INetworkObservationProvider>(services =>
     new WindowsNetworkProvider(services.GetRequiredService<IOptions<NetworkMonitoringOptions>>().Value));
 builder.Services.AddSingleton<INetworkTelemetrySink, NetworkTelemetrySubmissionSink>();
 builder.Services.AddSingleton<NetworkCollector>();
+builder.Services.AddOptions<SecurityMonitoringOptions>()
+    .Bind(builder.Configuration.GetSection(SecurityMonitoringOptions.SectionName), binding => binding.ErrorOnUnknownConfiguration = true)
+    .ValidateOnStart();
+builder.Services.AddSingleton<IWindowsSecuritySink, LocalWindowsSecuritySink>();
+builder.Services.AddSingleton<WindowsSecuritySubscription>();
 
 builder.Services.AddSingleton<ISystemInformationCollector, SystemInformationCollector>();
 builder.Services.AddSingleton<IAgentCredentialStore>(_ => new WindowsAgentCredentialStore(AgentStoragePaths.Credentials(builder.Configuration)));
@@ -120,6 +125,7 @@ builder.Services.AddHostedService<TelemetryDeliveryWorker>(services => services.
 builder.Services.AddHostedService<ProcessMonitoringHostedService>();
 builder.Services.AddHostedService<FileMonitoringHostedService>();
 builder.Services.AddHostedService<NetworkMonitoringHostedService>();
+builder.Services.AddHostedService<WindowsSecurityHostedService>();
 
 using var host = builder.Build();
 if (builder.Environment.IsDevelopment() && builder.Configuration.GetValue<bool>("Agent:StopOnInputClosed"))

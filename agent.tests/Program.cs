@@ -20,6 +20,7 @@ if (!OperatingSystem.IsWindows())
 
 var checks = new (string Name, Func<Task> Run)[]
 {
+    ("security collector parses the bounded Windows audit contract", SecurityCollectorChecks.UnitAsync),
     ("network collector parses bounded tables and correlates snapshots", NetworkCollectorChecks.UnitAsync),
     ("file ingestion preserves observation identity and excludes agent storage boundaries", FileIngestionChecks.RunAsync),
     ("durable telemetry spool protects records and recovers across reopen", DurableDeliveryChecks.SpoolAsync),
@@ -48,6 +49,7 @@ var checks = new (string Name, Func<Task> Run)[]
 };
 if (Environment.GetEnvironmentVariable("GUARDIAN_WINDOWS_COLLECTOR_TESTS") == "1")
     checks = [.. checks,
+        ("security collector receives a real Security 4688 process fixture", SecurityCollectorChecks.RuntimeAsync),
         ("network collector observes real IPv4 and IPv6 loopback sockets", NetworkCollectorChecks.RuntimeAsync),
         ("file collector delivers real Windows notifications to its structured sink", FileCollectorChecks.RunAsync),
         ("process snapshot fallback observes real Windows fixtures after simulated WMI failure", ProcessCollectorChecks.FallbackAsync),

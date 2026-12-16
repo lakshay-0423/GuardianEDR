@@ -98,6 +98,11 @@ const modes = {
     buildAgent();
     collectorAgent('Native Windows network collector', 'network collector');
   },
+  'security:collector': () => {
+    if (!windows) throw new Error('Native Security log verification requires Windows');
+    buildAgent();
+    collectorAgent('Native Windows Security collector', 'security collector');
+  },
   'network:ingestion': async () => {
     if (!windows) throw new Error('Native network delivery verification requires Windows');
     buildBackend(); buildFrontend(); buildAgent();

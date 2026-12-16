@@ -1,17 +1,13 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { agentTelemetrySchema, normalizedSchema } = require('../src/validations/telemetry.validation');
-const { process: event, file, network } = require('./fixtures/telemetry-v1.json');
+const { process: event, file, network, security } = require('./fixtures/telemetry-v1.json');
 
 test('v1 accepts shared C# contracts and keeps Windows Security ingestion disabled', () => {
   const legacyNetwork = {
     ...event, category: 'NETWORK', eventType: 'NETWORK_CONNECTION_OBSERVED', source: 'windows.network',
     payload: { localAddress: '::1', localPort: 0, remoteAddress: null, remotePort: null,
       protocol: 'TCP', direction: null, processId: null },
-  };
-  const security = {
-    ...event, category: 'WINDOWS_SECURITY', eventType: 'SECURITY_EVENT_OBSERVED', source: 'windows.eventlog.security',
-    payload: { channel: 'Security', provider: 'Fixture', eventId: 4624, recordId: '18446744073709551615', computerName: null },
   };
   const synthetic = normalizedSchema(false);
   assert.equal(agentTelemetrySchema.parse(event).occurredAt.toISOString(), event.occurredAt);
@@ -24,6 +20,8 @@ test('v1 accepts shared C# contracts and keeps Windows Security ingestion disabl
   assert.equal(synthetic.safeParse({ ...network, payload: { ...network.payload, localAddress: 'invalid', localPort: 65536 } }).success, false);
   assert.equal(synthetic.safeParse({ ...security, payload: { ...security.payload, recordId: 'invalid', rawXml: '<event/>' } }).success, false);
   assert.equal(synthetic.safeParse({ ...security, payload: { ...security.payload, recordId: '18446744073709551616' } }).success, false);
+  for (const payload of [{ eventId: 4624 }, { eventVersion: 3 }, { eventVersion: 1 }, { processName: 'C:/fixture.exe' }])
+    assert.equal(synthetic.safeParse({ ...security, payload: { ...security.payload, ...payload } }).success, false);
 });
 
 test('network validation enforces IP families, nullability and provider-specific observation semantics', () => {

@@ -55,13 +55,18 @@ const networkPayload = z.object({
 }, 'Network payload conflicts with the Windows observation contract');
 const securityPayload = z.object({
   channel: z.literal('Security'),
-  provider: z.string().min(1).pipe(boundedText(255)),
-  eventId: z.number().int().min(0).max(4294967295),
+  provider: z.literal('Microsoft-Windows-Security-Auditing'),
+  eventId: z.literal(4688),
   recordId: z.string().regex(/^(0|[1-9][0-9]{0,19})$/).pipe(
     z.string().refine((value) => BigInt(value) <= 18446744073709551615n),
   ).nullable(),
-  computerName: nullableText(255),
-}).strict();
+  eventVersion: z.union([z.literal(0), z.literal(1), z.literal(2)]),
+  processId: pid,
+  processName: boundedText(255).refine((value) => value.trim() !== '' && !/[\\/]/.test(value)),
+  parentProcessId: pid.nullable(),
+  parentProcessName: boundedText(255).refine((value) => value.trim() !== '' && !/[\\/]/.test(value)).nullable(),
+  observedAt: z.iso.datetime(),
+}).strict().refine((value) => value.eventVersion === 2 || value.parentProcessName === null);
 
 const processTypes = ['PROCESS_STARTED', 'PROCESS_TERMINATED'];
 const registry = new Map([[1, new Map([
