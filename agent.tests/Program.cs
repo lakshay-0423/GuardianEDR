@@ -52,6 +52,11 @@ if (args is ["--emit-telemetry-contracts"])
     TelemetryContractCorpus.Emit();
     return 0;
 }
+if (args is ["--telemetry-workload"])
+{
+    await TelemetryWorkload.RunAsync();
+    return 0;
+}
 if (Environment.GetEnvironmentVariable("GUARDIAN_WINDOWS_COLLECTOR_TESTS") == "1")
     checks = [.. checks,
         ("security collector receives a real Security 4688 process fixture", SecurityCollectorChecks.RuntimeAsync),

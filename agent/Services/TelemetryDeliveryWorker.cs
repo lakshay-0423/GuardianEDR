@@ -33,6 +33,11 @@ internal sealed class TelemetryDeliveryWorker : BackgroundService, ITelemetrySub
     private long _temporaryFailures, _authenticationFailures;
     private DateTimeOffset? _lastDelivery;
 
+    internal (int Queue, long Durable, long Dropped, long StorageFailures, long Accepted, long Duplicates, long Rejected, long Attempts)
+        ReadCounters() => (_queue.Reader.Count, Interlocked.Read(ref _durable), Interlocked.Read(ref _dropped),
+            Interlocked.Read(ref _storageFailures), Interlocked.Read(ref _accepted), Interlocked.Read(ref _duplicates),
+            Interlocked.Read(ref _rejected), Interlocked.Read(ref _attempts));
+
     public TelemetryDeliveryWorker(ILogger<TelemetryDeliveryWorker> logger, IAgentCredentialStore store,
         AgentCredentialManager credentials, TelemetryBatchClient client, TimeProvider clock,
         IOptions<TelemetryDeliveryOptions> options, IOptions<AgentRegistrationOptions> registration,

@@ -2,6 +2,7 @@ const assert = require('node:assert/strict');
 const { execFileSync, spawn } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 const { once } = require('node:events');
+const { performance } = require('node:perf_hooks');
 const { appendFile, copyFile, mkdtemp, readFile, readdir, rename, rm, stat, unlink, writeFile } = require('node:fs/promises');
 const { createInterface } = require('node:readline');
 const { tmpdir } = require('node:os');
@@ -657,6 +658,7 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
     }
     if (securityFixture) {
       const page = owner.page;
+      const dashboardStarted = performance.now();
       await page.getByRole('link', { name: 'Security events' }).click();
       await page.getByText('2 events', { exact: true }).waitFor();
       const table = page.getByRole('table');
@@ -665,10 +667,13 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
       await row.getByRole('cell', { name: 'Process creation audit', exact: true }).waitFor();
       await row.locator('td > strong').filter({ hasText: /^4688$/ }).waitFor();
       await row.locator('td > strong').filter({ hasText: new RegExp(`^${marker}\\.exe$`, 'i') }).waitFor();
+      const firstRowMs = performance.now() - dashboardStarted;
+      const detailsStarted = performance.now();
       await row.locator('summary').click();
       const details = row.locator('details[open]');
       for (const value of [audit.producerEventId, audit.payload.recordId, 'Occurred (UTC)', 'Observed by agent (UTC)', 'Ingested (UTC)'])
         await details.getByText(value, { exact: true }).first().waitFor();
+      const detailsMs = performance.now() - detailsStarted;
       await page.getByRole('combobox').filter({
         has: page.getByRole('option', { name: 'All endpoints', exact: true }),
       }).selectOption(endpoint.id);
@@ -690,8 +695,10 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
       })) });
       await page.getByRole('button', { name: 'Try again' }).click();
       await page.getByText('26 events', { exact: true }).waitFor();
+      const nextStarted = performance.now();
       await page.getByRole('button', { name: 'Next' }).click();
       await page.getByText('Page 2 of 2', { exact: true }).waitFor();
+      const nextMs = performance.now() - nextStarted;
       await page.getByLabel('Windows event version').selectOption('0');
       await page.getByText('24 events', { exact: true }).waitFor();
       await page.getByText('Page 1 of 1', { exact: true }).waitFor();
@@ -702,6 +709,7 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
       await foreign.page.getByRole('link', { name: 'Security events' }).click();
       await foreign.page.getByText('No Security events received', { exact: true }).waitFor();
       t.diagnostic('Chromium verified native 4688, Security details and filters, synthetic pagination and record precision, and foreign isolation');
+      t.diagnostic(`Browser timings (single sample): first native row ${firstRowMs.toFixed(1)} ms, details ${detailsMs.toFixed(1)} ms, next page ${nextMs.toFixed(1)} ms.`);
     }
   }
   await owner.page.getByRole('button', { name: 'Sign out' }).click();

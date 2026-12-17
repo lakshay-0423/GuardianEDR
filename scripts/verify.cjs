@@ -7,10 +7,10 @@ const windows = process.platform === 'win32';
 const backend = path.join(root, 'backend');
 const frontend = path.join(root, 'frontend');
 
-const run = (label, executable, args, cwd = root, extra = {}) => {
+const run = (label, executable, args, cwd = root, extra = {}, timeout = 240000) => {
   console.log(`\n[${label}]`);
   const start = Date.now();
-  const result = spawnSync(executable, args, { cwd, stdio: 'inherit', env: { ...process.env, ...extra }, timeout: 240000 });
+  const result = spawnSync(executable, args, { cwd, stdio: 'inherit', env: { ...process.env, ...extra }, timeout });
   const status = result.status ?? 1;
   console.log(`[${label}] exit ${status} in ${Date.now() - start}ms`);
   if (status) throw Object.assign(new Error(`${label} failed`), { exitCode: status });
@@ -66,7 +66,18 @@ const socket = ['WebSockets and populated session upgrade', 'test:websocket', ['
 const browser = ['Real Chromium dashboard', 'test:browser', ['GUARDIAN_BROWSER_TEST_DATABASE_URL']];
 const connectivity = ['Windows agent end-to-end', 'test:connectivity', ['GUARDIAN_CONNECTIVITY_TEST_DATABASE_URL']];
 const collectors = ['Windows collector delivery', 'test:collectors', ['GUARDIAN_CONNECTIVITY_TEST_DATABASE_URL']];
+const telemetryWorkload = async (mode) => {
+  if (!windows) throw new Error('Telemetry workload verification requires Windows DPAPI');
+  if (mode === 'performance') buildFrontend();
+  run('Release workload build', 'dotnet', ['build', agentProject, '-c', 'Release']);
+  const { provisionFixtures } = require('../backend/test/provisionFixtures');
+  await provisionFixtures(['GUARDIAN_PERFORMANCE_TEST_DATABASE_URL'], (environment) =>
+    run(`Telemetry ${mode}`, process.execPath, ['backend/test/telemetryPerformance.cjs'], root,
+      { ...environment, GUARDIAN_TELEMETRY_WORKLOAD: mode }, 1200000));
+};
 const modes = {
+  'telemetry:performance': () => telemetryWorkload('performance'),
+  'telemetry:reliability': () => telemetryWorkload('reliability'),
   'telemetry:contracts': () => {
     if (!windows) throw new Error('Generated telemetry contract verification requires Windows DPAPI');
     buildAgent();
