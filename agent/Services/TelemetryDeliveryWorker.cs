@@ -17,6 +17,8 @@ internal interface ITelemetrySubmission
 internal sealed class TelemetryDeliveryWorker : BackgroundService, ITelemetrySubmission
 {
     private static readonly JsonSerializerOptions WireJson = new(JsonSerializerDefaults.Web);
+    internal static byte[] SerializeEnvelope<T>(TelemetryEnvelope<T> envelope) =>
+        JsonSerializer.SerializeToUtf8Bytes(envelope, WireJson);
     private readonly ILogger<TelemetryDeliveryWorker> _logger;
     private readonly IAgentCredentialStore _store;
     private readonly AgentCredentialManager _credentials;
@@ -54,7 +56,7 @@ internal sealed class TelemetryDeliveryWorker : BackgroundService, ITelemetrySub
             envelope.OccurredAt.Kind == DateTimeKind.Utc && envelope.Source is { Length: > 0 and <= 64 } &&
             Enum.IsDefined(envelope.Category) && Enum.IsDefined(envelope.EventType))
         {
-            var bytes = JsonSerializer.SerializeToUtf8Bytes(envelope, WireJson);
+            var bytes = SerializeEnvelope(envelope);
             if (bytes.Length <= DurableTelemetrySpool.EventBytes && _queue.Writer.TryWrite(new(envelope.EventId, bytes)))
             {
                 Interlocked.Increment(ref _submitted);

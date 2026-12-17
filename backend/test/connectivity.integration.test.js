@@ -31,6 +31,7 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
   let loseNextBatch = false;
   let lostBatch;
   const replayed = new Set();
+  const batchRejections = new Map();
   const requests = [];
   const stop = async () => {
     if (!agent) return;
@@ -66,6 +67,8 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
           if (res.statusCode === 200 && body) {
             const { data } = JSON.parse(body.toString());
             for (const result of data.results) if (result.status === 'duplicate') replayed.add(result.eventId);
+            for (const result of data.results) if (result.status === 'rejected')
+              batchRejections.set(result.reason, (batchRejections.get(result.reason) ?? 0) + 1);
             if (loseNextBatch && data.results.some(({ status }) => status === 'accepted')) {
               loseNextBatch = false;
               lostBatch = data.results.filter(({ status }) => status === 'accepted').map(({ eventId }) => eventId);
@@ -160,12 +163,27 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
         try {
           const lines = (await readFile(path.join(bridge, 'stdout.log'), 'utf8')).split(/\r?\n/);
           for (const line of lines) inspect(line);
-        } catch (error) { if (error.code !== 'ENOENT' && error.code !== 'EBUSY') clearInterval(diagnostics); }
+        } catch (error) {
+          if (!['ENOENT', 'EBUSY', 'EPERM', 'EACCES'].includes(error.code)) {
+            running.bridgeLogFailure = error.code ?? 'UNKNOWN';
+            clearInterval(diagnostics);
+          }
+        }
       }, 250);
       done.finally(() => clearInterval(diagnostics));
     } else createInterface({ input: child.stdout }).on('line', inspect);
     agent = running;
     await once(child, 'spawn');
+    if (bridge) await wait('UAC-approved fixture agent spawned', async () => {
+      assert.equal(child.exitCode, null, 'Elevated fixture launcher exited before starting the agent');
+      assert.equal(running.bridgeLogFailure, undefined, 'Could not read fixture readiness');
+      try {
+        return /^\d+$/.test((await readFile(path.join(bridge, 'pid'), 'utf8')).trim());
+      } catch (error) {
+        if (['ENOENT', 'EBUSY', 'EPERM', 'EACCES'].includes(error.code)) return false;
+        throw error;
+      }
+    }, 75000);
   };
   browser = await chromium.launch(process.env.GUARDIAN_CHROMIUM_CHANNEL ? { channel: process.env.GUARDIAN_CHROMIUM_CHANNEL } : {});
   const user = async () => {
@@ -463,8 +481,16 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
     await start(processOptions);
     assert.ok((await records()).length >= lostBatch.length);
     unavailable = false;
+    await wait('restarted agent ready for duplicate replay', () => {
+      assert.equal(agent.child.exitCode, null, 'Fixture agent exited before replay');
+      return agent.spoolReady;
+    });
     await wait('duplicates acknowledged and restarted spool drained', async () =>
-      lostBatch.every((id) => replayed.has(id)) && (await records()).length === 0);
+      lostBatch.every((id) => replayed.has(id)) && (await records()).length === 0).catch(async (error) => {
+      t.diagnostic(`Replay progress: ${lostBatch.filter((id) => replayed.has(id)).length}/${lostBatch.length} acknowledged, `
+        + `${(await records()).length} records pending, ${JSON.stringify(Object.fromEntries(batchRejections))} rejection counts.`);
+      throw error;
+    });
     const recovered = await prisma.event.findMany({ where: { endpointId: endpoint.id } });
     assert.equal(recovered.length, initialCount + pending.length);
     assert.equal(new Set(recovered.map(({ producerEventId }) => producerEventId)).size, recovered.length);

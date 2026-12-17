@@ -1,5 +1,7 @@
 # Versioned telemetry schema
 
+See the [production contract inventory](telemetry-contracts.md) for exact bounds, source semantics, and cross-family coverage.
+
 The [shared v1 fixtures](../backend/test/fixtures/telemetry-v1.json) document JSON spelling and nullability. The C# harness compares actual HTTP request JSON and file mapping against these fixtures. Backend tests parse the same samples with the Zod registry. Production ingestion is still `POST /api/agent/events` with the current R5 agent access token.
 
 ```json

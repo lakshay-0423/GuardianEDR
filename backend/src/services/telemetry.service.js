@@ -17,10 +17,14 @@ const normalize = (endpointId, input) => ({
   }),
 });
 
+const comparablePayload = ({ category, payload }) => category === 'WINDOWS_SECURITY'
+  ? { ...payload, observedAt: Date.parse(payload.observedAt) }
+  : payload;
+
 const sameContent = (event, data) => event.eventType === data.eventType
   && event.category === data.category && event.source === data.source
   && event.schemaVersion === data.schemaVersion && +event.occurredAt === +data.occurredAt
-  && isDeepStrictEqual(event.payload, data.payload);
+  && isDeepStrictEqual(comparablePayload(event), comparablePayload(data));
 
 const persistEvent = async (db, endpointId, input) => {
   const data = normalize(endpointId, input);

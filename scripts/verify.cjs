@@ -67,6 +67,11 @@ const browser = ['Real Chromium dashboard', 'test:browser', ['GUARDIAN_BROWSER_T
 const connectivity = ['Windows agent end-to-end', 'test:connectivity', ['GUARDIAN_CONNECTIVITY_TEST_DATABASE_URL']];
 const collectors = ['Windows collector delivery', 'test:collectors', ['GUARDIAN_CONNECTIVITY_TEST_DATABASE_URL']];
 const modes = {
+  'telemetry:contracts': () => {
+    if (!windows) throw new Error('Generated telemetry contract verification requires Windows DPAPI');
+    buildAgent();
+    node('Generated cross-family telemetry contracts', ['backend/test/generatedTelemetryContracts.cjs']);
+  },
   fast: () => { unit(); frontendTests(); },
   unit,
   frontend: () => { frontendTests(); buildFrontend(); },

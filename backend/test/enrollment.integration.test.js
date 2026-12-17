@@ -659,6 +659,55 @@ test('Security events support all versions, immutable replay and owner-scoped fo
   assert.equal((await send(event)).status, 401);
 });
 
+test('cross-family persistence and REST projections preserve identity and canonical content', async () => {
+  const agent = await newAgent();
+  const foreign = (await enroll((await issue(userB)).token, inventory())).body.data;
+  const fixtures = require('./fixtures/telemetry-v1.json');
+  const send = (json, bearer = agent.agentToken, suffix = '') =>
+    request('/api/agent/events' + suffix, { method: 'POST', bearer, json });
+  const originals = Object.values(fixtures).map((fixture) => ({ ...fixture, eventId: randomUUID() }));
+  originals.find(({ category }) => category === 'WINDOWS_SECURITY').payload = {
+    ...fixtures.security.payload, observedAt: '2025-01-02T03:04:06.100Z',
+  };
+  for (const original of originals) {
+    const first = await send(original);
+    assert.equal(first.status, 201);
+    const replay = { ...original, eventId: original.eventId.toUpperCase(),
+      payload: Object.fromEntries(Object.entries(original.payload).reverse()) };
+    if (original.category === 'WINDOWS_SECURITY') replay.payload.observedAt = '2025-01-02T03:04:06.1Z';
+    const results = await Promise.all(Array.from({ length: 4 }, () => send(replay)));
+    assert.deepEqual(results.map(({ status }) => status), [200, 200, 200, 200]);
+    assert.equal((await send({ ...original, occurredAt: '2025-01-02T03:04:05.124Z' })).status, 409);
+    assert.equal((await send(original, foreign.agentToken)).status, 201);
+    const stored = await prisma.event.findMany({ where: { producerEventId: original.eventId, endpointId: agent.endpointId } });
+    assert.equal(stored.length, 1);
+    assert.deepEqual(stored[0].payload, original.payload);
+    const query = `/api/events?category=${original.category}&endpointId=${agent.endpointId}&limit=1`;
+    const owned = (await request(query, { bearer: userA.bearer })).body.data;
+    assert.equal(owned.pagination.total, 1);
+    assert.deepEqual(owned.events[0].payload ?? owned.events[0].process, original.category === 'PROCESS' ? {
+      id: original.payload.processId, name: original.payload.processName, parentId: original.payload.parentProcessId,
+      parentName: original.payload.parentProcessName, executablePath: original.payload.executablePath,
+      commandLine: original.payload.commandLine, username: original.payload.username,
+    } : original.payload);
+    assert.equal(owned.events[0].producerEventId, original.eventId);
+    assert.equal(owned.events[0].id, stored[0].id);
+    assert.equal((await request(query, { bearer: userB.bearer })).body.data.pagination.total, 0);
+    assert.equal((await request(query, { bearer: agent.agentToken })).status, 401);
+    const endpointPath = `/api/endpoints/${agent.endpointId}/events`;
+    const endpointRead = (await request(endpointPath, { bearer: userA.bearer })).body.data.events;
+    assert.deepEqual(endpointRead.find(({ id }) => id === stored[0].id).payload, original.payload);
+    assert.equal((await request(endpointPath, { bearer: userB.bearer })).status, 404);
+  }
+  const crossFamily = { ...originals[1], eventId: originals[0].eventId };
+  const conflict = await send({ events: [crossFamily] }, agent.agentToken, '/batch');
+  assert.equal(conflict.body.data.results[0].reason, 'IDENTITY_CONFLICT');
+  const batch = await send({ events: [...originals, crossFamily] }, agent.agentToken, '/batch');
+  assert.equal(batch.status, 200);
+  assert.deepEqual(batch.body.data.results.map(({ status, reason }) => reason ?? status),
+    ['duplicate', 'duplicate', 'duplicate', 'duplicate', 'REPEATED_BATCH_ID']);
+});
+
 test('batch ingestion acknowledges committed items, rejects conflicts and preserves endpoint isolation', async () => {
   const sample = { ...require('./fixtures/telemetry-v1.json').process, eventId: randomUUID() };
   const agent = await newAgent();

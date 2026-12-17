@@ -1,5 +1,7 @@
 # Durable telemetry delivery
 
+See the [production telemetry contracts](telemetry-contracts.md) for payload bounds, replay comparison, and the generated DPAPI corpus.
+
 The Windows process, file, opt-in network, and opt-in Windows Security collectors submit their [R9 envelopes](telemetry-schema.md) to a shared delivery worker. [File telemetry](file-telemetry.md) excludes agent-owned storage before submission. [Network telemetry](network-telemetry.md) excludes agent-owned TCP rows from delivery. [Windows Security telemetry](windows-security-telemetry.md) accepts only the supported 4688 contract.
 
 ## Acceptance and storage

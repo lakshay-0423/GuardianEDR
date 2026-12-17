@@ -47,6 +47,11 @@ var checks = new (string Name, Func<Task> Run)[]
     ("heartbeat worker recovers from outage and renewal with fresh, sequential requests", HeartbeatChecks.RecoveryAsync),
     ("heartbeat worker fails closed when renewal is revoked", HeartbeatChecks.RevocationAsync),
 };
+if (args is ["--emit-telemetry-contracts"])
+{
+    TelemetryContractCorpus.Emit();
+    return 0;
+}
 if (Environment.GetEnvironmentVariable("GUARDIAN_WINDOWS_COLLECTOR_TESTS") == "1")
     checks = [.. checks,
         ("security collector receives a real Security 4688 process fixture", SecurityCollectorChecks.RuntimeAsync),
