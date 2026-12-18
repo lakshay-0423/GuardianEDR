@@ -1,4 +1,5 @@
 const { z } = require('zod');
+const { isProxy } = require('node:util').types;
 const { supportsTelemetry } = require('./telemetry.validation');
 
 const limits = Object.freeze({ bytes: 16384, nodes: 64, depth: 5, group: 16, list: 24, evidence: 8, eventTypes: 8 });
@@ -41,6 +42,10 @@ const fields = new Map(Object.entries({
   },
 }).map(([category, entries]) => [category, new Map(Object.entries(entries))]));
 
+const nullableRuleFields = (category, type) => [...(fields.get(category) ?? [])]
+  .filter(([, spec]) => spec.nullable && (!spec.types || spec.types.includes(type)))
+  .map(([name]) => name);
+
 const group = z.strictObject({
   operator: z.enum(['all', 'any']),
   conditions: z.array(z.unknown()).min(1).max(limits.group),
@@ -75,7 +80,7 @@ const boundedJson = (input) => {
       if (value.length > 1024) return false;
       continue;
     }
-    if (typeof value !== 'object') return false;
+    if (typeof value !== 'object' || isProxy(value)) return false;
     const array = Array.isArray(value);
     if (Object.getPrototypeOf(value) !== (array ? Array.prototype : Object.prototype)) return false;
     const keys = Reflect.ownKeys(value);
@@ -140,4 +145,4 @@ const prepareBuiltInRule = (input) => {
   return { key, version, category, definition };
 };
 
-module.exports = { detectionRuleSchema, prepareBuiltInRule };
+module.exports = { detectionRuleSchema, prepareBuiltInRule, nullableRuleFields };

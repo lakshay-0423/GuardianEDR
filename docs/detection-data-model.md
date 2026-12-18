@@ -1,6 +1,6 @@
 # Detection data model
 
-Prompt 32 adds a dormant persistence and validation foundation to the existing backend database. Runtime ingestion, heartbeat, dashboard and alert production retain their existing entry points. The [architecture](detection-engine-architecture.md) and [implementation plan](phase-6-plan.md) describe the later evaluator, worker and alert milestones.
+Prompt 32 adds a persistence and validation foundation to the existing backend database. Runtime ingestion, heartbeat, dashboard and alert production retain their existing entry points. See the [evaluator contract](detection-rule-evaluator.md), [architecture](detection-engine-architecture.md), and [remaining implementation plan](phase-6-plan.md).
 
 ## Records and relationships
 

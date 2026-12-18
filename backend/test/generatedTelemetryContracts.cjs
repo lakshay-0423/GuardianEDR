@@ -2,6 +2,9 @@ const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
 const path = require('node:path');
 const { productionSchema } = require('../src/validations/telemetry.validation');
+const { evaluateRule } = require('../src/services/detectionRuleEvaluator');
+const { projectEvent } = require('../src/services/eventProjection');
+const { ruleFor } = require('./detectionEvaluator.fixture');
 
 const root = path.resolve(__dirname, '../..');
 const result = spawnSync('dotnet', ['run', '--project', 'agent.tests', '--no-build', '--', '--emit-telemetry-contracts'],
@@ -28,6 +31,12 @@ for (const [category, expected] of Object.entries(types)) {
 for (const event of events) {
   const parsed = productionSchema.parse(event);
   assert.deepEqual({ ...parsed, occurredAt: parsed.occurredAt.toISOString() }, event);
+  const { eventId, ...normalized } = parsed;
+  const projected = projectEvent({ ...normalized, producerEventId: eventId, createdAt: normalized.occurredAt });
+  const rule = ruleFor(projected);
+  assert.equal(evaluateRule(projected, rule).outcome, 'MATCH');
+  assert.equal(evaluateRule(projected, { ...rule, condition: { operator: 'exists', field: 'agentToken' } }).explanationCode,
+    'INVALID_RULE');
   assert.equal(event.occurredAt, '2025-11-02T05:30:00.123Z');
   for (const malformed of [
     { ...event, eventId: 'bad' }, { ...event, schemaVersion: 2 }, { ...event, category: 'UNKNOWN' },
@@ -46,3 +55,4 @@ assert.equal(events.find(({ category, payload }) => category === 'WINDOWS_SECURI
   '9223372036854775807');
 assert.equal(events.find(({ category }) => category === 'PROCESS').payload.processName, 'café🙂.exe');
 console.log('14 generated envelopes passed mapped serialization, protected spool reopening, and production validation. 197 malformed variants rejected.');
+console.log('14 generated Event projections across all eight event types passed evaluator matching and forbidden-field checks.');

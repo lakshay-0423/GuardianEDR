@@ -68,7 +68,7 @@ const securityPayload = z.object({
   processName: boundedText(255).refine((value) => value.trim() !== '' && !/[\\/]/.test(value)),
   parentProcessId: pid.nullable(),
   parentProcessName: boundedText(255).refine((value) => value.trim() !== '' && !/[\\/]/.test(value)).nullable(),
-  observedAt: utcTimestamp.refine((value) => withinFutureLimit(new Date(value))),
+  observedAt: utcTimestamp,
 }).strict().refine((value) => value.eventVersion === 2 || value.parentProcessName === null);
 
 const processTypes = ['PROCESS_STARTED', 'PROCESS_TERMINATED'];
@@ -130,6 +130,9 @@ const normalizedSchema = (production) => envelope.transform((input, context) => 
   if (production && !family.enabled) return issue('category', 'Ingestion is disabled for this category');
   const result = schema.safeParse(input.payload);
   if (!result.success) return issue('payload', 'Invalid telemetry payload for this event type');
+  if (input.category === 'WINDOWS_SECURITY' && !withinFutureLimit(new Date(result.data.observedAt))) {
+    return issue('payload', 'Invalid telemetry payload for this event type');
+  }
   return { ...input, payload: result.data };
 });
 
@@ -151,4 +154,7 @@ const supportsTelemetry = (version, category, eventType, source) => {
   return Boolean(family?.enabled && family.types.has(eventType) && family.sources.includes(source));
 };
 
-module.exports = { agentTelemetrySchema, normalizedSchema, productionSchema, processTypes, supportsTelemetry };
+const parsePersistedPayload = (version, category, type, payload) =>
+  registry.get(version)?.get(category)?.types.get(type)?.safeParse(payload);
+
+module.exports = { agentTelemetrySchema, normalizedSchema, productionSchema, processTypes, supportsTelemetry, parsePersistedPayload };
