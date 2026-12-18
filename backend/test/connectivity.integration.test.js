@@ -28,7 +28,7 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
   frontend.use(express.static(path.resolve(__dirname, '../../frontend/dist')));
   frontend.get(['/login', '/events', '/events/files', '/events/network', '/events/security'],
     (_, res) => res.sendFile(path.resolve(__dirname, '../../frontend/dist/index.html')));
-  let app, browser, prisma, ws, server, agent, latestAgentBearer, detectionWorker;
+  let app, browser, prisma, ws, server, agent, latestAgentBearer, detectionWorker, processIndicator;
   let unavailable = false;
   let loseNextBatch = false;
   let lostBatch;
@@ -330,9 +330,15 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
     if (detectionFixture) {
       const { prepareBuiltInRule } = require('../src/validations/detectionRule.validation');
       const { startDetectionWorker } = require('../src/services/detectionWorker.service');
+      const { registerProcessRule } = require('../src/services/processDetectionRules');
       const policy = await prisma.detectionPolicyRevision.create({ data: { revision: 1 } });
+      processIndicator = await registerProcessRule(prisma, {
+        pattern: 'basename', name: `fixture-native-${marker}`, version: 1, basenames: [marker, `${marker}.exe`],
+      });
+      await prisma.detectionPolicyRule.create({ data: {
+        policyRevisionId: policy.id, ruleId: processIndicator.ruleId, ruleVersionId: processIndicator.id,
+      } });
       const definitions = [
-        ['PROCESS', ['PROCESS_STARTED', 'PROCESS_TERMINATED'], ['windows.wmi', 'windows.process_snapshot'], 'processId'],
         ['FILE', ['FILE_CREATED', 'FILE_MODIFIED', 'FILE_DELETED', 'FILE_RENAMED'], ['windows.filesystemwatcher'], 'path'],
         ['NETWORK', ['NETWORK_CONNECTION_OBSERVED'], ['windows.network'], 'localPort'],
       ];
@@ -527,13 +533,29 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
     assert.deepEqual(new Set(recovered.filter(({ producerEventId }) => lostBatch.includes(producerEventId))
       .map(({ category }) => category)), new Set(categories));
     if (detectionFixture) {
-      const eventIds = recovered.filter(({ category }) => category !== 'WINDOWS_SECURITY').map(({ id }) => id);
+      const scoped = recovered.filter(({ category }) => category !== 'WINDOWS_SECURITY');
+      const eventIds = scoped.map(({ id }) => id);
+      const processStarts = scoped.filter(({ category, eventType }) => category === 'PROCESS' && eventType === 'PROCESS_STARTED');
+      const matched = scoped.filter(({ eventType }) => eventType !== 'PROCESS_TERMINATED');
       const selected = { endpointId: endpoint.id, eventId: { in: eventIds } };
       await wait('native detections persisted after replay', async () =>
-        await prisma.detectionJob.count({ where: { ...selected, status: 'COMPLETED', matchCount: 1 } }) === eventIds.length);
-      assert.equal(await prisma.detection.count({ where: selected }), eventIds.length);
+        await prisma.detectionJob.count({ where: { ...selected, status: 'COMPLETED' } }) === eventIds.length);
+      assert.equal(await prisma.detection.count({ where: selected }), matched.length);
+      assert.equal(processStarts.length, 2);
+      assert.ok(processStarts.some(({ producerEventId }) => lostBatch.includes(producerEventId) && replayed.has(producerEventId)));
+      for (const row of processStarts) {
+        const [found, extra] = await prisma.detection.findMany({
+          where: { endpointId: endpoint.id, eventId: row.id, ruleVersionId: processIndicator.id },
+        });
+        assert.ok(found);
+        assert.equal(extra, undefined);
+        assert.equal(found.severity, 'LOW');
+        assert.equal(found.confidence, 'LOW');
+        assert.equal(found.evidence.conditions[0].observed, row.payload.processName);
+      }
+      assert.equal(await prisma.detection.count({ where: { endpointId: endpoint.id, ruleVersionId: processIndicator.id } }), 2);
       assert.equal(await prisma.alert.count(), 0);
-      t.diagnostic(`Native collector detections reconciled: ${eventIds.length} distinct source Events and zero alerts.`);
+      t.diagnostic(`Native process indicator matched 2 distinct process starts via ${[...new Set(processStarts.map(({ source }) => source))].join(', ')}. ${eventIds.length} jobs completed, ${matched.length} detections and zero alerts.`);
     }
     if (securityFixture) {
       const audit = recovered.filter(({ category }) => category === 'WINDOWS_SECURITY');

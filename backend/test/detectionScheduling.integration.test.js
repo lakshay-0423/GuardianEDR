@@ -9,6 +9,7 @@ const { PrismaClient } = require('@prisma/client');
 const { openFixtures, prismaMigrate } = require('./disposableDatabase');
 const { configureFixture, issueAgentFixture } = require('./httpFixture');
 const { prepareBuiltInRule } = require('../src/validations/detectionRule.validation');
+const { registerProcessRule } = require('../src/services/processDetectionRules');
 const fixtureRule = require('./detectionRule.fixture');
 const fixtures = require('./fixtures/telemetry-v1.json');
 
@@ -310,4 +311,55 @@ test('two workers drain a bounded synthetic backlog with one detection per event
   assert.equal(await db.alert.count(), 0);
   t.diagnostic(JSON.stringify({ eventsPerProfile: size, disabledMs, enabledMs, peakPending: size, drainMs,
     connectionsBeforeWorkers: connections.count, peakSampledConnections: peakConnections, workerResources }));
+});
+
+test('process rule registration is immutable, inactive by default, and evaluation preserves endpoint identities', async () => {
+  const path = 'C:\\Fixture\\pid.exe';
+  const controls = { name: 'fixture-pg', version: 1 };
+  const basename = { ...controls, pattern: 'basename', basenames: ['pid.exe'] };
+  const activeBefore = await db.detectionPolicyActivation.findUniqueOrThrow({ where: { key: 'global' } });
+  const registered = await Promise.all([registerProcessRule(db, basename), registerProcessRule(db, basename)]);
+  assert.equal(registered[0].id, registered[1].id);
+  await assert.rejects(registerProcessRule(db, { ...basename, basenames: ['different.exe'] }), /different content/);
+  const secondVersion = await registerProcessRule(db, { ...basename, version: 2, basenames: ['different.exe'] });
+  assert.notEqual(secondVersion.id, registered[0].id);
+  assert.deepEqual((await db.detectionRuleVersion.findUniqueOrThrow({ where: { id: registered[0].id } })).definition,
+    registered[0].definition);
+  const imagePath = await registerProcessRule(db, { ...controls, pattern: 'image-path', imagePath: path });
+  const parentChild = await registerProcessRule(db, { ...controls, pattern: 'parent-child', parent: 'launcher.exe', child: 'pid.exe' });
+  assert.deepEqual(await db.detectionPolicyActivation.findUniqueOrThrow({ where: { key: 'global' } }), activeBefore);
+  const revision = await db.detectionPolicyRevision.create({ data: { revision: 4 } });
+  const versions = [registered[0], imagePath, parentChild];
+  await db.detectionPolicyRule.createMany({ data: versions.map((version) => ({
+    policyRevisionId: revision.id, ruleId: version.ruleId, ruleVersionId: version.id,
+  })) });
+  await db.detectionPolicyRevision.update({ where: { id: revision.id }, data: { sealedAt: new Date() } });
+  await db.detectionPolicyActivation.update({ where: { key: 'global' }, data: { policyRevisionId: revision.id } });
+
+  const anotherOwner = await db.user.create({ data: { email: 'process-rule-foreign@example.test', passwordHash: 'fixture' } });
+  const otherEndpoint = await makeEndpoint(anotherOwner.id);
+  const other = await issueAgentFixture(db, otherEndpoint);
+  const payload = { processName: 'pid.exe', executablePath: path, parentProcessName: 'launcher.exe' };
+  const first = event(fixtures.process, payload);
+  const distinct = event(fixtures.process, payload);
+  const benign = event(fixtures.process, { processName: 'explorer.exe', executablePath: 'C:\\Windows\\explorer.exe' });
+  for (const input of [first, distinct, benign]) assert.equal((await post(input)).status, 201);
+  assert.equal((await post(first)).status, 200);
+  assert.equal((await post(first, { token: other.agentToken })).status, 201);
+  assert.equal((await post(first, { token: other.agentToken })).status, 200);
+  const worker = await child('worker');
+  const jobs = await Promise.all([completed(first.eventId), completed(distinct.eventId),
+    completed(first.eventId, otherEndpoint.id), completed(benign.eventId)]);
+  await terminate(worker);
+  assert.equal(new Set(jobs.map(({ eventId }) => eventId)).size, 4);
+  assert.deepEqual(jobs.map(({ matchCount }) => matchCount), [3, 3, 3, 0]);
+  assert.equal(jobs[3].nonmatchCount, 3);
+  for (const job of jobs.slice(0, 3)) {
+    const detections = await db.detection.findMany({ where: { eventId: job.eventId } });
+    assert.equal(detections.length, 3);
+    assert.deepEqual(new Set(detections.map(({ ruleVersionId }) => ruleVersionId)), new Set(versions.map(({ id }) => id)));
+    assert.ok(detections.every((item) => item.endpointId === job.endpointId && item.policyRevisionId === revision.id
+      && item.severity === 'LOW' && item.confidence === (item.ruleVersionId === imagePath.id ? 'MEDIUM' : 'LOW')));
+  }
+  assert.equal(await db.alert.count(), 0);
 });
