@@ -1,4 +1,5 @@
 const { z } = require('zod');
+const { addressEquals } = require('../utils/networkAddress');
 const { isProxy } = require('node:util').types;
 const { detectionRuleSchema, nullableRuleFields } = require('../validations/detectionRule.validation');
 const { parsePersistedPayload } = require('../validations/telemetry.validation');
@@ -21,6 +22,7 @@ const metadataSchema = z.object({
   source: z.string().min(1).max(64).nullable(),
 });
 const compare = Object.freeze({
+  ipEquals: addressEquals,
   equals: (value, expected) => value === expected,
   notEquals: (value, expected) => value !== expected,
   in: (value, expected) => expected.includes(value),

@@ -25,7 +25,7 @@ Comparisons other than `exists` return `INDETERMINATE` for absent nullable or nu
 
 Groups run left to right. `all` short-circuits on the first false predicate or group, and `any` on the first true one. When there is no decisive result, an unknown child makes the group indeterminate. Otherwise all children must be true for `all` and at least one must be true for `any`. Group nodes have one to sixteen children. The grammar rejects empty groups and has no negation group. Short-circuited conditions have no trace entries.
 
-String comparisons preserve the observed case and representation, including Windows separators. Grammar v1 uses literal comparison for IP text as specified in Prompt 32. An IPv4 address is distinct from an IPv6 address. Equivalent alternate IPv6 spellings compare differently, scopes and wildcard literals are preserved, and port zero remains a real value. CIDR and address equivalence can be considered in Prompt 37 as explicitly versioned operators. Security record IDs remain decimal strings in the Event payload and are outside the rule allowlist. The evaluator does not resolve paths or addresses.
+String comparisons preserve the observed case and representation, including Windows separators. Grammar v1 preserves literal comparison for ordinary IP equality operators. Prompt 37 adds the explicit `ipEquals` operator for canonical comparison on the two NETWORK address fields. See the [network rule semantics](detection-rules/network.md#address-and-port-comparison). Security record IDs remain decimal strings in the Event payload and are outside the rule allowlist. The evaluator does not resolve filesystem paths or hostnames.
 
 ## Outputs and bounds
 

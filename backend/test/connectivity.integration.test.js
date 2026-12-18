@@ -28,7 +28,7 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
   frontend.use(express.static(path.resolve(__dirname, '../../frontend/dist')));
   frontend.get(['/login', '/events', '/events/files', '/events/network', '/events/security'],
     (_, res) => res.sendFile(path.resolve(__dirname, '../../frontend/dist/index.html')));
-  let app, browser, prisma, ws, server, agent, latestAgentBearer, detectionWorker, processIndicator, fileIndicator;
+  let app, browser, prisma, ws, server, agent, latestAgentBearer, detectionWorker, processIndicator, fileIndicator, remoteIndicator;
   let unavailable = false;
   let loseNextBatch = false;
   let lostBatch;
@@ -308,9 +308,19 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
     assert.equal((await stop())[0], 0);
     const securityFixture = process.env.GUARDIAN_SECURITY_FIXTURE === '1';
     const networkFixture = process.env.GUARDIAN_NETWORK_FIXTURE === '1' && spawn(process.execPath, ['-e', `
-      const { createServer } = require('node:net');
+      const { createServer, createConnection } = require('node:net');
+      const { createSocket } = require('node:dgram');
+      const held = [];
       process.on('message', (host) => {
-        const socket = createServer();
+        if (host.kind === 'traffic') {
+          const client = createConnection({host: '127.0.0.1', port: host.port});
+          const udp = createSocket('udp4');
+          held.push(client, udp);
+          client.once('connect', () => udp.bind(0, '127.0.0.1', () =>
+            process.send({clientPort: client.localPort, udpPort: udp.address().port})));
+          return;
+        }
+        const socket = createServer((client) => held.push(client));
         socket.listen(0, host, () => process.send(socket.address().port));
       });
     `], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'], windowsHide: true });
@@ -330,7 +340,6 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
     const createdPath = path.join(storage, 'fixture-created.txt');
     const renamedPath = path.join(storage, 'fixture-renamed.txt');
     if (detectionFixture) {
-      const { prepareBuiltInRule } = require('../src/validations/detectionRule.validation');
       const { startDetectionWorker } = require('../src/services/detectionWorker.service');
       const { registerProcessRule } = require('../src/services/processDetectionRules');
       const policy = await prisma.detectionPolicyRevision.create({ data: { revision: 1 } });
@@ -346,17 +355,14 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
       await prisma.detectionPolicyRule.create({ data: {
         policyRevisionId: policy.id, ruleId: fileIndicator.ruleId, ruleVersionId: fileIndicator.id,
       } });
-      const definitions = [
-        ['NETWORK', ['NETWORK_CONNECTION_OBSERVED'], ['windows.network'], 'localPort'],
-      ];
-      for (const [category, eventTypes, sources, field] of definitions) {
-        const { key, ...definition } = prepareBuiltInRule({
-          ...require('./detectionRule.fixture')(), key: 'builtin.native-fixture-' + category.toLowerCase(),
-          category, eventTypes, sources, evidenceFields: [], condition: { operator: 'exists', field },
-        });
-        const rule = await prisma.detectionRule.create({ data: { key } });
-        const version = await prisma.detectionRuleVersion.create({ data: { ...definition, ruleId: rule.id } });
-        await prisma.detectionPolicyRule.create({ data: { policyRevisionId: policy.id, ruleId: rule.id, ruleVersionId: version.id } });
+      const { registerNetworkRule } = require('../src/services/networkDetectionRules');
+      const provenance = 'Disposable native loopback fixture';
+      for (const [name, pattern, address] of [
+        ['fixture-ipv4', 'listener', '127.0.0.1'], ['fixture-ipv6', 'listener', '::1'], ['fixture-remote', 'remote-ip', '127.0.0.1'],
+      ]) {
+        const version = await registerNetworkRule(prisma, { name, pattern, address, provenance, version: 1 });
+        if (pattern === 'remote-ip') remoteIndicator = version;
+        await prisma.detectionPolicyRule.create({ data: { policyRevisionId: policy.id, ruleId: version.ruleId, ruleVersionId: version.id } });
       }
       await prisma.detectionPolicyRevision.update({ where: { id: policy.id }, data: { sealedAt: new Date() } });
       await prisma.detectionPolicyActivation.create({ data: { key: 'global', policyRevisionId: policy.id } });
@@ -450,11 +456,12 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
       assert.equal(event.payload.remotePort, null);
       assert.equal(event.payload.direction, null);
     };
+    let ipv4Port;
     if (networkFixture) {
-      const port = await listen('127.0.0.1');
+      ipv4Port = await listen('127.0.0.1');
       const observed = await wait('native IPv4 listener persisted through shared delivery', () =>
         prisma.event.findFirst({ where: { endpointId: endpoint.id, category: 'NETWORK' } }));
-      checkNetwork(observed, '127.0.0.1', port);
+      checkNetwork(observed, '127.0.0.1', ipv4Port);
     }
     const initialCount = 2 + Number(Boolean(networkFixture)) + Number(securityFixture);
     await wait('initial collector records acknowledged locally', async () => (await records()).length === 0);
@@ -780,6 +787,30 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
       await foreign.page.getByText('No Security events received', { exact: true }).waitFor();
       t.diagnostic('Chromium verified native 4688, Security details and filters, synthetic pagination and record precision, and foreign isolation');
       t.diagnostic(`Browser timings (single sample): first native row ${firstRowMs.toFixed(1)} ms, details ${detailsMs.toFixed(1)} ms, next page ${nextMs.toFixed(1)} ms.`);
+    }
+    if (detectionFixture && networkFixture) {
+      const ports = once(networkFixture, 'message', { signal: AbortSignal.timeout(10000) });
+      networkFixture.send({ kind: 'traffic', port: ipv4Port });
+      const [{ clientPort, udpPort }] = await ports;
+      const observed = (kind, port) => prisma.event.findFirst({ where: {
+        endpointId: endpoint.id, category: 'NETWORK', AND: [
+          { payload: { path: ['observationKind'], equals: kind } },
+          { payload: { path: ['localPort'], equals: port } },
+        ],
+      } });
+      const tcp = await wait('held native TCP connection persisted', () => observed('TCP_CONNECTION', clientPort));
+      const udp = await wait('native UDP binding persisted', () => observed('UDP_ENDPOINT', udpPort));
+      const where = { endpointId: endpoint.id, eventId: { in: [tcp.id, udp.id] }, status: 'COMPLETED' };
+      await wait('network rule jobs completed', async () => await prisma.detectionJob.count({ where }) === 2);
+      const detection = await prisma.detection.findUniqueOrThrow({ where: {
+        eventId_ruleVersionId_policyRevisionId: { eventId: tcp.id, ruleVersionId: remoteIndicator.id,
+          policyRevisionId: (await prisma.detectionPolicyActivation.findUniqueOrThrow({ where: { key: 'global' } })).policyRevisionId },
+      } });
+      assert.equal(detection.endpointId, endpoint.id);
+      assert.equal(detection.evidence.conditions.find(({ field }) => field === 'remoteAddress').observed, '127.0.0.1');
+      assert.equal(await prisma.detection.count({ where: { eventId: udp.id } }), 0);
+      assert.equal(await prisma.alert.count(), 0);
+      t.diagnostic('Native loopback rule verification covered IPv4 and IPv6 listeners, held TCP remote match, and UDP nonmatch.');
     }
   }
   await owner.page.getByRole('button', { name: 'Sign out' }).click();

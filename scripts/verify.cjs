@@ -15,10 +15,10 @@ const run = (label, executable, args, cwd = root, extra = {}, timeout = 240000) 
   console.log(`[${label}] exit ${status} in ${Date.now() - start}ms`);
   if (status) throw Object.assign(new Error(`${label} failed`), { exitCode: status });
 };
-const node = (label, args, cwd, env) => run(label, process.execPath, args, cwd, env);
-const npm = (label, args, cwd, env) => windows
-  ? node(label, [path.join(path.dirname(process.execPath), 'node_modules/npm/bin/npm-cli.js'), ...args], cwd, env)
-  : run(label, 'npm', args, cwd, env);
+const node = (label, args, cwd, env, timeout) => run(label, process.execPath, args, cwd, env, timeout);
+const npm = (label, args, cwd, env, timeout) => windows
+  ? node(label, [path.join(path.dirname(process.execPath), 'node_modules/npm/bin/npm-cli.js'), ...args], cwd, env, timeout)
+  : run(label, 'npm', args, cwd, env, timeout);
 const prisma = (action) => node(`Prisma ${action}`, ['node_modules/prisma/build/index.js', action], backend,
   { DATABASE_URL: 'postgresql://fixture@127.0.0.1:1/schema_validation' });
 const buildBackend = () => {
@@ -55,8 +55,8 @@ const collectorAgent = (label, filter) =>
 const nativeWmi = () => collectorAgent('Native WMI process tracing', 'WMI process tracing');
 const integration = async (commands) => {
   const { provisionFixtures } = require('../backend/test/provisionFixtures');
-  for (const [label, script, variables] of commands) {
-    await provisionFixtures(variables, (environment) => npm(label, ['run', script], backend, environment));
+  for (const [label, script, variables, timeout] of commands) {
+    await provisionFixtures(variables, (environment) => npm(label, ['run', script], backend, environment, timeout));
     if (process.exitCode) throw new Error('Fixture cleanup failed');
   }
 };
@@ -65,7 +65,7 @@ const rest = ['REST authorization', 'test:authorization', ['GUARDIAN_AUTHORIZATI
 const socket = ['WebSockets and populated session upgrade', 'test:websocket', ['GUARDIAN_SOCKET_TEST_DATABASE_URL', 'GUARDIAN_SOCKET_UPGRADE_DATABASE_URL']];
 const browser = ['Real Chromium dashboard', 'test:browser', ['GUARDIAN_BROWSER_TEST_DATABASE_URL']];
 const connectivity = ['Windows agent end-to-end', 'test:connectivity', ['GUARDIAN_CONNECTIVITY_TEST_DATABASE_URL']];
-const collectors = ['Windows collector delivery', 'test:collectors', ['GUARDIAN_CONNECTIVITY_TEST_DATABASE_URL']];
+const collectors = ['Windows collector delivery', 'test:collectors', ['GUARDIAN_CONNECTIVITY_TEST_DATABASE_URL'], 450000];
 const detection = ['Detection integrity and historical upgrade', 'test:detection', [
   'GUARDIAN_DETECTION_TEST_DATABASE_URL', 'GUARDIAN_DETECTION_UPGRADE_DATABASE_URL',
   'GUARDIAN_DETECTION_INCONSISTENT_DATABASE_URL',

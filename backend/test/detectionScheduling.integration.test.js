@@ -11,6 +11,7 @@ const { configureFixture, issueAgentFixture } = require('./httpFixture');
 const { prepareBuiltInRule } = require('../src/validations/detectionRule.validation');
 const { registerProcessRule } = require('../src/services/processDetectionRules');
 const { registerFileRule } = require('../src/services/fileDetectionRules');
+const { registerNetworkRule } = require('../src/services/networkDetectionRules');
 const fixtureRule = require('./detectionRule.fixture');
 const fixtures = require('./fixtures/telemetry-v1.json');
 
@@ -164,6 +165,7 @@ test('endpoint-scoped ingest schedules once across mixed batches, replay, creden
   assert.equal(await db.detection.count(), 3);
   assert.equal(await db.alert.count(), 0);
 });
+
 
 test('enqueue failure rolls back all batch events and a later retry accepts them', async () => {
   const first = event();
@@ -402,6 +404,48 @@ test('file rule registration and scheduled replay preserve version and endpoint 
     const match = detections.find(({ eventId }) => eventId === job.eventId);
     assert.equal(match?.endpointId, job.endpointId);
     assert.deepEqual(match.evidence.conditions.map(({ observed }) => observed), [config.previousPath, config.path, '.dat']);
+  }
+  assert.equal(await db.alert.count(), 0);
+});
+
+test('network policies preserve rule provenance and isolate endpoint replay identities', async () => {
+  const config = { pattern: 'remote-ip', name: 'fixture-pg', version: 1, address: '2001:db8::2',
+    remotePort: 443, provenance: 'Disposable test policy' };
+  const activated = await db.detectionPolicyActivation.findUniqueOrThrow({ where: { key: 'global' } });
+  const [version, same] = await Promise.all([registerNetworkRule(db, config),
+    registerNetworkRule(db, { ...config, address: '2001:0DB8:0::2' })]);
+  assert.equal(version.id, same.id);
+  await assert.rejects(registerNetworkRule(db, { ...config, remotePort: 444 }), /different content/);
+  assert.deepEqual(await db.detectionPolicyActivation.findUniqueOrThrow({ where: { key: 'global' } }), activated);
+  const revision = await db.detectionPolicyRevision.create({ data: { revision: 6 } });
+  await db.detectionPolicyRule.create({ data: { policyRevisionId: revision.id, ruleId: version.ruleId, ruleVersionId: version.id } });
+  await db.detectionPolicyRevision.update({ where: { id: revision.id }, data: { sealedAt: new Date() } });
+  await db.detectionPolicyActivation.update({ where: { key: 'global' }, data: { policyRevisionId: revision.id } });
+  const anotherOwner = await db.user.create({ data: { email: 'network-rule-foreign@example.test', passwordHash: 'fixture' } });
+  const another = await makeEndpoint(anotherOwner.id);
+  const other = await issueAgentFixture(db, another);
+  const payload = { protocol: 'TCP', observationKind: 'TCP_CONNECTION', addressFamily: 'IPv6', state: 'Established',
+    localAddress: '::1', localPort: 50000, remoteAddress: '2001:0DB8:0::2', remotePort: 443 };
+  const first = event(fixtures.network, payload);
+  const second = event(fixtures.network, payload);
+  const wrongPort = event(fixtures.network, { ...payload, remotePort: 444 });
+  for (const input of [first, second, wrongPort]) assert.equal((await post(input)).status, 201);
+  assert.equal((await post(first)).status, 200);
+  assert.equal((await post(first, { token: other.agentToken })).status, 201);
+  assert.equal((await post(first, { token: other.agentToken })).status, 200);
+  const worker = await child('worker');
+  const jobs = await Promise.all([completed(first.eventId), completed(second.eventId),
+    completed(first.eventId, another.id), completed(wrongPort.eventId)]);
+  await terminate(worker);
+  assert.equal(new Set(jobs.map(({ eventId }) => eventId)).size, 4);
+  assert.deepEqual(jobs.map(({ matchCount }) => matchCount), [1, 1, 1, 0]);
+  const detections = await db.detection.findMany({ where: { ruleVersionId: version.id } });
+  assert.equal(detections.length, 3);
+  for (const job of jobs.slice(0, 3)) {
+    const match = detections.find(({ eventId }) => eventId === job.eventId);
+    assert.equal(match?.endpointId, job.endpointId);
+    assert.equal(match.policyRevisionId, revision.id);
+    assert.equal(match.evidence.conditions.find(({ field }) => field === 'remoteAddress').observed, payload.remoteAddress);
   }
   assert.equal(await db.alert.count(), 0);
 });

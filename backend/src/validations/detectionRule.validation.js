@@ -1,6 +1,7 @@
 const { z } = require('zod');
 const { isProxy } = require('node:util').types;
 const { supportsTelemetry } = require('./telemetry.validation');
+const { canonicalAddress } = require('../utils/networkAddress');
 
 const limits = Object.freeze({ bytes: 16384, nodes: 64, depth: 5, group: 16, list: 24, evidence: 8, eventTypes: 8 });
 const text = (max) => z.string().max(max).refine((value) => !value.includes('\0'));
@@ -9,6 +10,7 @@ const pid = integer(1, 2147483647);
 const operators = Object.freeze({
   text: ['equals', 'notEquals', 'in', 'exists', 'contains', 'startsWith', 'endsWith'],
   enum: ['equals', 'notEquals', 'in', 'exists'],
+  ip: ['equals', 'notEquals', 'in', 'exists'],
   number: ['equals', 'notEquals', 'in', 'exists', 'greaterThan', 'greaterThanOrEqual', 'lessThan', 'lessThanOrEqual'],
 });
 const field = (kind, value, nullable = false, types) => ({ kind, value, nullable, types });
@@ -30,7 +32,7 @@ const fields = new Map(Object.entries({
   NETWORK: {
     addressFamily: choice('IPv4', 'IPv6'), protocol: choice('TCP', 'UDP'),
     observationKind: choice('TCP_LISTENER', 'TCP_CONNECTION', 'UDP_ENDPOINT'),
-    localAddress: field('enum', text(64)), remoteAddress: field('enum', text(64), true),
+    localAddress: field('ip', text(64)), remoteAddress: field('ip', text(64), true),
     localPort: num(integer(0, 65535)), remotePort: num(integer(1, 65535), true),
     state: field('enum', z.enum(['Closed', 'Listen', 'SynSent', 'SynReceived', 'Established', 'FinWait1', 'FinWait2',
       'CloseWait', 'Closing', 'LastAck', 'TimeWait', 'DeleteTcb']), true),
@@ -98,6 +100,9 @@ const boundedJson = (input) => {
 };
 
 const predicateAllowed = (node, spec) => {
+  if (node.operator === 'ipEquals') {
+    return spec && spec.kind === 'ip' && canonicalAddress(node.value) !== null;
+  }
   if (!spec || !operators[spec.kind].includes(node.operator)) return false;
   if (node.operator === 'exists') return !Object.hasOwn(node, 'value');
   const operand = spec.value;
