@@ -66,6 +66,10 @@ const socket = ['WebSockets and populated session upgrade', 'test:websocket', ['
 const browser = ['Real Chromium dashboard', 'test:browser', ['GUARDIAN_BROWSER_TEST_DATABASE_URL']];
 const connectivity = ['Windows agent end-to-end', 'test:connectivity', ['GUARDIAN_CONNECTIVITY_TEST_DATABASE_URL']];
 const collectors = ['Windows collector delivery', 'test:collectors', ['GUARDIAN_CONNECTIVITY_TEST_DATABASE_URL']];
+const detection = ['Detection integrity and historical upgrade', 'test:detection', [
+  'GUARDIAN_DETECTION_TEST_DATABASE_URL', 'GUARDIAN_DETECTION_UPGRADE_DATABASE_URL',
+  'GUARDIAN_DETECTION_INCONSISTENT_DATABASE_URL',
+]];
 const telemetryWorkload = async (mode) => {
   if (!windows) throw new Error('Telemetry workload verification requires Windows DPAPI');
   if (mode === 'performance') buildFrontend();
@@ -89,7 +93,8 @@ const modes = {
   agent,
   build: () => { buildBackend(); buildFrontend(); },
   integration: async () => { buildBackend(); await integration([enrollment, rest, socket]); },
-  migrations: async () => { buildBackend(); await integration([enrollment, socket]); },
+  migrations: async () => { buildBackend(); await integration([enrollment, socket, detection]); },
+  detection: async () => { buildBackend(); await integration([detection]); },
   browser: async () => { buildBackend(); buildFrontend(); await integration([browser]); },
   connectivity: async () => {
     if (!windows) throw new Error('Connectivity verification requires Windows and DPAPI');
@@ -132,11 +137,11 @@ const modes = {
     process.env.GUARDIAN_SECURITY_FIXTURE = '1';
     await integration([collectors]);
   },
-  server: async () => { buildBackend(); unit(); await integration([enrollment, rest, socket]); },
+  server: async () => { buildBackend(); unit(); await integration([enrollment, rest, socket, detection]); },
   all: async () => {
     if (!windows) throw new Error('The general regression suite requires Windows. Use server, frontend and browser separately on Linux.');
     buildBackend(); unit(); frontendTests(); buildFrontend(); agent();
-    await integration([enrollment, rest, socket, browser]);
+    await integration([enrollment, rest, socket, detection, browser]);
   },
 };
 

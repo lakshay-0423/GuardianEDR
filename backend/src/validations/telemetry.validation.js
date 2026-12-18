@@ -146,4 +146,9 @@ const agentTelemetrySchema = z.unknown().transform((input, context) => {
   return z.NEVER;
 });
 
-module.exports = { agentTelemetrySchema, normalizedSchema, productionSchema, processTypes };
+const supportsTelemetry = (version, category, eventType, source) => {
+  const family = registry.get(version)?.get(category);
+  return Boolean(family?.enabled && family.types.has(eventType) && family.sources.includes(source));
+};
+
+module.exports = { agentTelemetrySchema, normalizedSchema, productionSchema, processTypes, supportsTelemetry };

@@ -1,0 +1,15 @@
+module.exports = () => ({
+  key: 'builtin.synthetic-marker',
+  version: 1,
+  grammarVersion: 1,
+  title: 'Synthetic marker',
+  description: 'Test-only definition',
+  category: 'PROCESS',
+  eventTypes: ['PROCESS_STARTED'],
+  schemaVersions: [1],
+  sources: ['windows.wmi'],
+  severity: 'LOW',
+  confidence: 'LOW',
+  evidenceFields: ['processName'],
+  condition: { operator: 'equals', field: 'processName', value: 'fixture.exe' },
+});

@@ -127,6 +127,7 @@ model Alert {
   id            String        @id @default(uuid()) @db.Uuid
   endpointId    String        @db.Uuid
   sourceEventId String?       @db.Uuid
+  detectionId   String?       @unique @db.Uuid
   type          String        @db.VarChar(100)
   title         String        @db.VarChar(255)
   description   String?       @db.Text
@@ -138,6 +139,7 @@ model Alert {
   updatedAt     DateTime      @updatedAt @db.Timestamptz(3)
   endpoint      Endpoint      @relation(fields: [endpointId], references: [id], onDelete: Cascade)
   sourceEvent   Event?        @relation(fields: [sourceEventId], references: [id], onDelete: SetNull)
+  detection     Detection?    @relation(fields: [detectionId, endpointId, sourceEventId], references: [id, endpointId, eventId], onDelete: Restrict, onUpdate: Restrict)
 
   @@index([endpointId, status, detectedAt])
   @@index([status, severity, detectedAt])
@@ -157,10 +159,142 @@ model Event {
   source String? @db.VarChar(64)
   endpoint   Endpoint @relation(fields: [endpointId], references: [id], onDelete: Cascade)
   alerts     Alert[]
+  detectionJobs DetectionJob[]
 
+  @@unique([endpointId, id])
   @@index([endpointId, occurredAt])
   @@index([eventType, occurredAt])
   @@unique([endpointId, producerEventId])
+}
+
+enum DetectionRuleOrigin {
+  BUILT_IN
+}
+
+enum DetectionJobStatus {
+  PENDING
+  PROCESSING
+  RETRY
+  COMPLETED
+  FAILED
+}
+
+enum DetectionJobMode {
+  AUTOMATIC
+  REPLAY_RESULTS
+  REPLAY_ALERTS
+}
+
+enum DetectionFailure {
+  TRANSIENT
+  LEASE_EXPIRED
+  INVALID_EVENT
+  INVALID_POLICY
+}
+
+enum DetectionConfidence {
+  LOW
+  MEDIUM
+  HIGH
+}
+
+model DetectionRule {
+  id        String @id @default(uuid()) @db.Uuid
+  key       String @unique @db.VarChar(100)
+  origin    DetectionRuleOrigin @default(BUILT_IN)
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  versions  DetectionRuleVersion[]
+}
+
+model DetectionRuleVersion {
+  id         String @id @default(uuid()) @db.Uuid
+  ruleId     String @db.Uuid
+  version    Int
+  category   String @db.VarChar(32)
+  definition Json
+  createdAt  DateTime @default(now()) @db.Timestamptz(3)
+  rule       DetectionRule @relation(fields: [ruleId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  policies   DetectionPolicyRule[]
+
+  @@unique([ruleId, version])
+  @@unique([ruleId, id])
+}
+
+model DetectionPolicyRevision {
+  id        String @id @default(uuid()) @db.Uuid
+  revision  Int @unique
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  sealedAt  DateTime? @db.Timestamptz(3)
+  rules     DetectionPolicyRule[]
+  jobs      DetectionJob[]
+  active   DetectionPolicyActivation?
+}
+
+model DetectionPolicyActivation {
+  key              String @id @db.VarChar(16)
+  policyRevisionId String @unique @db.Uuid
+  activatedAt      DateTime @default(now()) @db.Timestamptz(3)
+  policy           DetectionPolicyRevision @relation(fields: [policyRevisionId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+}
+
+model DetectionPolicyRule {
+  policyRevisionId String @db.Uuid
+  ruleId           String @db.Uuid
+  ruleVersionId    String @db.Uuid
+  policy           DetectionPolicyRevision @relation(fields: [policyRevisionId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  ruleVersion      DetectionRuleVersion @relation(fields: [ruleId, ruleVersionId], references: [ruleId, id], onDelete: Restrict, onUpdate: Restrict)
+  detections       Detection[]
+
+  @@id([policyRevisionId, ruleVersionId])
+  @@unique([policyRevisionId, ruleId])
+  @@index([ruleId, ruleVersionId])
+}
+
+model DetectionJob {
+  id               String @id @default(uuid()) @db.Uuid
+  eventId          String @db.Uuid
+  endpointId       String @db.Uuid
+  policyRevisionId String @db.Uuid
+  mode             DetectionJobMode @default(AUTOMATIC)
+  status           DetectionJobStatus @default(PENDING)
+  attempts         Int @default(0)
+  maxAttempts      Int @default(5)
+  availableAt      DateTime @default(now()) @db.Timestamptz(3)
+  leaseToken       String? @db.Uuid
+  leaseExpiresAt   DateTime? @db.Timestamptz(3)
+  failure          DetectionFailure?
+  matchCount       Int?
+  nonmatchCount    Int?
+  createdAt        DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt        DateTime @updatedAt @db.Timestamptz(3)
+  completedAt      DateTime? @db.Timestamptz(3)
+  event            Event @relation(fields: [endpointId, eventId], references: [endpointId, id], onDelete: Restrict, onUpdate: Restrict)
+  policy           DetectionPolicyRevision @relation(fields: [policyRevisionId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  detections       Detection[]
+
+  @@unique([eventId, policyRevisionId])
+  @@unique([endpointId, eventId, policyRevisionId])
+}
+
+model Detection {
+  id               String @id @default(uuid()) @db.Uuid
+  endpointId       String @db.Uuid
+  eventId          String @db.Uuid
+  ruleVersionId    String @db.Uuid
+  policyRevisionId String @db.Uuid
+  severity         AlertSeverity
+  confidence       DetectionConfidence
+  evidence         Json
+  explanationCode  String @db.VarChar(100)
+  evaluatedAt      DateTime @default(now()) @db.Timestamptz(3)
+  job              DetectionJob @relation(fields: [endpointId, eventId, policyRevisionId], references: [endpointId, eventId, policyRevisionId], onDelete: Restrict, onUpdate: Restrict)
+  policyRule       DetectionPolicyRule @relation(fields: [policyRevisionId, ruleVersionId], references: [policyRevisionId, ruleVersionId], onDelete: Restrict, onUpdate: Restrict)
+  alerts           Alert[]
+
+  @@unique([id, endpointId, eventId])
+  @@unique([eventId, ruleVersionId, policyRevisionId])
+  @@index([endpointId, evaluatedAt, id])
+  @@index([policyRevisionId, ruleVersionId])
 }
 
 model RefreshToken {

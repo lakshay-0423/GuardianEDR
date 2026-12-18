@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const { once } = require('node:events');
-const { closeHttp, historicalEventFields, insertHistoricalEndpoint, issueAgentFixture, loopbackServer } = require('./httpFixture');
+const { closeHttp, historicalAlertFields, historicalEventFields, insertHistoricalEndpoint, issueAgentFixture, loopbackServer } = require('./httpFixture');
 const { after, afterEach, before, test: runTest } = require('node:test');
 const { PrismaClient } = require('@prisma/client');
 const jwt = require('jsonwebtoken');
@@ -101,7 +101,10 @@ before(async () => {
     const event = await historical.event.create({
       data: { endpointId: device.id, eventType: 'PROCESS_STARTED', payload: {} }, select: historicalEventFields,
     });
-    const alert = await historical.alert.create({ data: { endpointId: device.id, type: 'fixture', title: 'Historic alert', severity: 'LOW' } });
+    const alert = await historical.alert.create({
+      data: { endpointId: device.id, type: 'fixture', title: 'Historic alert', severity: 'LOW' },
+      select: historicalAlertFields,
+    });
     const enrollment = await historical.enrollmentToken.create({
       data: { ownerId: user.id, tokenHash: 'fixture-enrollment-digest', expiresAt: new Date() },
     });
@@ -140,7 +143,7 @@ before(async () => {
     assert.match(prismaMigrate('status', fresh), /up to date/i);
     for (const [model, record] of [[historical.user, user],
       [historical.event, { ...event, producerEventId: null, schemaVersion: null, category: null, source: null }],
-      [historical.alert, alert], [historical.enrollmentToken, enrollment], [historical.refreshToken, { ...refresh, sessionId: null }],
+      [historical.alert, { ...alert, detectionId: null }], [historical.enrollmentToken, enrollment], [historical.refreshToken, { ...refresh, sessionId: null }],
       [historical.dashboardSession, dashboardSession], [historical.refreshToken, linkedRefresh]]) {
       assert.deepEqual(await model.findUnique({ where: { id: record.id } }), record);
     }
@@ -269,7 +272,7 @@ test('real publications are post-commit, owner-scoped, and minimal across users 
     });
     assert.equal(heartbeat.status, 200);
     const source = await database.event.create({
-      data: { eventType: 'PROCESS_STARTED', endpointId: foreign.id, payload: { commandLine: 'fixture-private-source' } },
+      data: { eventType: 'PROCESS_STARTED', endpointId: owned.id, payload: { commandLine: 'fixture-private-source' } },
     });
     const { createAlert } = require('../src/services/alert.service');
     const alert = (endpointId) => ({ endpointId, type: 'fixture', severity: 'LOW', title: 'private fixture title' });
@@ -277,6 +280,7 @@ test('real publications are post-commit, owner-scoped, and minimal across users 
       await transaction.alert.create({ data: alert(owned.id) });
       throw new Error('fixture rollback');
     }), /fixture rollback/);
+    await assert.rejects(createAlert({ ...alert(foreign.id), sourceEventId: source.id }), { code: 'P2003' });
     await createAlert({ ...alert(owned.id), sourceEventId: source.id });
     await createAlert(alert(foreign.id));
     await createAlert(alert(legacy.id));

@@ -2,6 +2,8 @@
 
 Prompt 31 audits the Phase 5 baseline at `1de256935b6189add46a3953a0bb3230d14e3024` and defines the Phase 6 design. Schema, workers, rules, alert generation, and dashboard changes are subsequent milestones.
 
+Prompt 32 implements the [persistence foundation](detection-data-model.md). Its deployment preflight aborts atomically on a mismatched historical link. It retains Prisma's legacy relation alongside the validated composite PostgreSQL constraint and defers operator-reviewed history remediation to affected deployments. The inventory below describes the Prompt 31 baseline.
+
 ## Repository audit
 
 | Surface | Current behavior and evidence |

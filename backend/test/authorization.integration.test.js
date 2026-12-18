@@ -121,10 +121,10 @@ before(async () => {
     Promise.all([addEvent(legacy, started, 40), addEvent(legacy, terminated, 38)]),
   ]);
   await Promise.all([
-    addAlert(a.online, 'OPEN', 'HIGH', b.events[0].id),
+    addAlert(a.online, 'OPEN', 'HIGH', a.events[0].id),
     addAlert(a.online, 'RESOLVED', 'LOW'),
     addAlert(a.offline, 'ACKNOWLEDGED', 'MEDIUM'),
-    addAlert(b.online, 'DISMISSED', 'CRITICAL', a.events[0].id),
+    addAlert(b.online, 'DISMISSED', 'CRITICAL', b.events[0].id),
     addAlert(legacy, 'OPEN', 'HIGH'),
     addAlert(legacy, 'RESOLVED', 'MEDIUM'),
   ]);
@@ -278,7 +278,7 @@ test('global event filters and pagination constrain both rows and counts to the 
   }
 });
 
-test('dashboard summaries use exact owner endpoint and alert totals even for cross-linked source events', async () => {
+test('dashboard summaries use exact owner endpoint and alert totals with linked source events', async () => {
   for (const [user, expected] of [
     [a, { totalEndpoints: 3, onlineEndpoints: 1, offlineEndpoints: 1, unknownEndpoints: 1, isolatedEndpoints: 1, totalAlerts: 3 }],
     [b, { totalEndpoints: 2, onlineEndpoints: 2, offlineEndpoints: 0, unknownEndpoints: 0, isolatedEndpoints: 0, totalAlerts: 1 }],

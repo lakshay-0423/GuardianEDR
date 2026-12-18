@@ -48,4 +48,9 @@ const historicalEventFields = {
   id: true, endpointId: true, eventType: true, payload: true, occurredAt: true, createdAt: true,
 };
 
-module.exports = { closeHttp, configureFixture, historicalEventFields, insertHistoricalEndpoint, issueAgentFixture, loopbackServer };
+const historicalAlertFields = Object.fromEntries([
+  'id', 'endpointId', 'sourceEventId', 'type', 'title', 'description', 'severity', 'status',
+  'detectedAt', 'resolvedAt', 'createdAt', 'updatedAt',
+].map((key) => [key, true]));
+
+module.exports = { closeHttp, configureFixture, historicalAlertFields, historicalEventFields, insertHistoricalEndpoint, issueAgentFixture, loopbackServer };
