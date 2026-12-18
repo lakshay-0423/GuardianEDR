@@ -70,6 +70,9 @@ const detection = ['Detection integrity and historical upgrade', 'test:detection
   'GUARDIAN_DETECTION_TEST_DATABASE_URL', 'GUARDIAN_DETECTION_UPGRADE_DATABASE_URL',
   'GUARDIAN_DETECTION_INCONSISTENT_DATABASE_URL',
 ]];
+const detectionScheduling = ['Detection scheduling and crash recovery', 'test:detection-scheduling', [
+  'GUARDIAN_DETECTION_SCHEDULING_TEST_DATABASE_URL',
+]];
 const telemetryWorkload = async (mode) => {
   if (!windows) throw new Error('Telemetry workload verification requires Windows DPAPI');
   if (mode === 'performance') buildFrontend();
@@ -95,6 +98,7 @@ const modes = {
   integration: async () => { buildBackend(); await integration([enrollment, rest, socket]); },
   migrations: async () => { buildBackend(); await integration([enrollment, socket, detection]); },
   detection: async () => { buildBackend(); await integration([detection]); },
+  'detection:scheduling': async () => { buildBackend(); await integration([detectionScheduling]); },
   browser: async () => { buildBackend(); buildFrontend(); await integration([browser]); },
   connectivity: async () => {
     if (!windows) throw new Error('Connectivity verification requires Windows and DPAPI');
@@ -130,6 +134,13 @@ const modes = {
     process.env.GUARDIAN_NETWORK_FIXTURE = '1';
     await integration([collectors]);
   },
+  'detection:native': async () => {
+    if (!windows) throw new Error('Native detection verification requires Windows');
+    buildBackend(); buildFrontend(); buildAgent();
+    process.env.GUARDIAN_NETWORK_FIXTURE = '1';
+    process.env.GUARDIAN_DETECTION_NATIVE_FIXTURE = '1';
+    await integration([collectors]);
+  },
   'security:ingestion': async () => {
     if (!windows) throw new Error('Native Security delivery verification requires Windows');
     buildBackend(); buildFrontend(); buildAgent();
@@ -137,11 +148,11 @@ const modes = {
     process.env.GUARDIAN_SECURITY_FIXTURE = '1';
     await integration([collectors]);
   },
-  server: async () => { buildBackend(); unit(); await integration([enrollment, rest, socket, detection]); },
+  server: async () => { buildBackend(); unit(); await integration([enrollment, rest, socket, detection, detectionScheduling]); },
   all: async () => {
     if (!windows) throw new Error('The general regression suite requires Windows. Use server, frontend and browser separately on Linux.');
     buildBackend(); unit(); frontendTests(); buildFrontend(); agent();
-    await integration([enrollment, rest, socket, detection, browser]);
+    await integration([enrollment, rest, socket, detection, detectionScheduling, browser]);
   },
 };
 

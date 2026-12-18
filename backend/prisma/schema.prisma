@@ -265,6 +265,7 @@ model DetectionJob {
   failure          DetectionFailure?
   matchCount       Int?
   nonmatchCount    Int?
+  indeterminateCount Int?
   createdAt        DateTime @default(now()) @db.Timestamptz(3)
   updatedAt        DateTime @updatedAt @db.Timestamptz(3)
   completedAt      DateTime? @db.Timestamptz(3)

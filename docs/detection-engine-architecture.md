@@ -4,6 +4,8 @@ Prompt 31 audits the Phase 5 baseline at `1de256935b6189add46a3953a0bb3230d14e30
 
 Prompt 32 implements the [persistence foundation](detection-data-model.md). Its deployment preflight aborts atomically on a mismatched historical link. It retains Prisma's legacy relation alongside the validated composite PostgreSQL constraint and defers operator-reviewed history remediation to affected deployments. The inventory below describes the Prompt 31 baseline.
 
+Prompt 34 implements [atomic scheduling and automatic-job processing](detection-scheduling.md) with separate disabled-by-default rollout switches. The worker commits detections and job completion together. Alert generation and historical replay remain subsequent milestones.
+
 ## Repository audit
 
 | Surface | Current behavior and evidence |

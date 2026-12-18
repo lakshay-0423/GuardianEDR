@@ -2,6 +2,8 @@ const { isDeepStrictEqual } = require('node:util');
 const HttpError = require('../utils/httpError');
 const { authorizedOperation } = require('./agentCredentials.service');
 const { eventFields, projectEvent } = require('./eventProjection');
+const env = require('../config/env');
+const logger = require('../config/logger');
 
 // Only validated producer fields enter this record. The database sets createdAt.
 const normalize = (endpointId, input) => ({
@@ -26,7 +28,7 @@ const sameContent = (event, data) => event.eventType === data.eventType
   && event.schemaVersion === data.schemaVersion && +event.occurredAt === +data.occurredAt
   && isDeepStrictEqual(comparablePayload(event), comparablePayload(data));
 
-const persistEvent = async (db, endpointId, input) => {
+const persistEvent = async (db, endpointId, input, scheduling) => {
   const data = normalize(endpointId, input);
   if (!data.producerEventId) {
     const event = await db.event.create({ data, select: eventFields });
@@ -39,13 +41,34 @@ const persistEvent = async (db, endpointId, input) => {
     select: eventFields,
   });
   if (!sameContent(event, data)) throw new HttpError(409, 'Producer event identity conflicts with an existing event');
+  if (scheduling.policyRevisionId) {
+    if (count) scheduling.events.push({ eventId: event.id, endpointId, policyRevisionId: scheduling.policyRevisionId,
+      maxAttempts: env.DETECTION_MAX_ATTEMPTS });
+    else scheduling.duplicates++;
+  }
   return { event: projectEvent(event), duplicate: count === 0 };
 };
 
-const ingestEvent = (identity, input) =>
-  authorizedOperation(identity, (db, endpointId) => persistEvent(db, endpointId, input));
+const withScheduling = async (identity, operation) => {
+  const committed = await authorizedOperation(identity, async (db, endpointId) => {
+    const policy = env.DETECTION_SCHEDULING_ENABLED && await db.detectionPolicyActivation.findUnique({
+      where: { key: 'global' }, select: { policyRevisionId: true },
+    });
+    const scheduling = { policyRevisionId: policy?.policyRevisionId, events: [], duplicates: 0 };
+    const response = await operation(db, endpointId, scheduling);
+    if (scheduling.events.length) await db.detectionJob.createMany({ data: scheduling.events });
+    return { response, scheduled: scheduling.events.length, duplicates: scheduling.duplicates };
+  });
+  if (committed.scheduled || committed.duplicates) {
+    logger.debug('Detection scheduling committed', { scheduled: committed.scheduled, duplicateSchedulingPrevented: committed.duplicates });
+  }
+  return committed.response;
+};
 
-const ingestBatch = (identity, events) => authorizedOperation(identity, async (db, endpointId) => {
+const ingestEvent = (identity, input) =>
+  withScheduling(identity, (db, endpointId, scheduling) => persistEvent(db, endpointId, input, scheduling));
+
+const ingestBatch = (identity, events) => withScheduling(identity, async (db, endpointId, scheduling) => {
   const results = [];
   for (const { index, eventId, input, reason } of events) {
     if (reason) {
@@ -53,7 +76,7 @@ const ingestBatch = (identity, events) => authorizedOperation(identity, async (d
       continue;
     }
     try {
-      const { duplicate } = await persistEvent(db, endpointId, input);
+      const { duplicate } = await persistEvent(db, endpointId, input, scheduling);
       results.push({ index, eventId, status: duplicate ? 'duplicate' : 'accepted' });
     } catch (error) {
       if (!(error instanceof HttpError) || error.statusCode !== 409) throw error;

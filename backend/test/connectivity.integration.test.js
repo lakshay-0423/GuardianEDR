@@ -19,6 +19,7 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
   const exe = path.resolve(__dirname, '../../agent/bin/Debug/net8.0-windows/Guardian.Agent.exe');
   assert.ok((await stat(exe)).isFile());
   const [url] = await openFixtures(['GUARDIAN_CONNECTIVITY_TEST_DATABASE_URL']);
+  const detectionFixture = process.env.GUARDIAN_DETECTION_NATIVE_FIXTURE === '1';
   prismaMigrate('deploy', url);
   const storage = await mkdtemp(path.join(tmpdir(), 'guardian-r7-'));
   const agentStorage = path.join(storage, 'agent-state');
@@ -27,7 +28,7 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
   frontend.use(express.static(path.resolve(__dirname, '../../frontend/dist')));
   frontend.get(['/login', '/events', '/events/files', '/events/network', '/events/security'],
     (_, res) => res.sendFile(path.resolve(__dirname, '../../frontend/dist/index.html')));
-  let app, browser, prisma, ws, server, agent, latestAgentBearer;
+  let app, browser, prisma, ws, server, agent, latestAgentBearer, detectionWorker;
   let unavailable = false;
   let loseNextBatch = false;
   let lostBatch;
@@ -53,6 +54,7 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
       try { await browser?.close(); } finally {
         ws?.close();
         await closeHttp(server);
+        await detectionWorker?.stop();
         await prisma?.$disconnect();
         await rm(storage, { recursive: true, force: true });
       }
@@ -95,6 +97,7 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
     WS_ALLOWED_ORIGINS: base, ENDPOINT_STATUS_CHECK_INTERVAL_SECONDS: '1',
     ENDPOINT_OFFLINE_THRESHOLD_SECONDS: '61', AGENT_HEARTBEAT_INTERVAL_SECONDS: '30',
     AGENT_ACCESS_SECONDS: '30',
+    DETECTION_SCHEDULING_ENABLED: String(detectionFixture),
   });
   app = require('../src/app');
   prisma = require('../src/config/prisma');
@@ -324,6 +327,29 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
       return (await port)[0];
     };
     const marker = `guardianfixture${randomUUID().replaceAll('-', '').slice(0, 12)}`;
+    if (detectionFixture) {
+      const { prepareBuiltInRule } = require('../src/validations/detectionRule.validation');
+      const { startDetectionWorker } = require('../src/services/detectionWorker.service');
+      const policy = await prisma.detectionPolicyRevision.create({ data: { revision: 1 } });
+      const definitions = [
+        ['PROCESS', ['PROCESS_STARTED', 'PROCESS_TERMINATED'], ['windows.wmi', 'windows.process_snapshot'], 'processId'],
+        ['FILE', ['FILE_CREATED', 'FILE_MODIFIED', 'FILE_DELETED', 'FILE_RENAMED'], ['windows.filesystemwatcher'], 'path'],
+        ['NETWORK', ['NETWORK_CONNECTION_OBSERVED'], ['windows.network'], 'localPort'],
+      ];
+      for (const [category, eventTypes, sources, field] of definitions) {
+        const { key, ...definition } = prepareBuiltInRule({
+          ...require('./detectionRule.fixture')(), key: 'builtin.native-fixture-' + category.toLowerCase(),
+          category, eventTypes, sources, evidenceFields: [], condition: { operator: 'exists', field },
+        });
+        const rule = await prisma.detectionRule.create({ data: { key } });
+        const version = await prisma.detectionRuleVersion.create({ data: { ...definition, ruleId: rule.id } });
+        await prisma.detectionPolicyRule.create({ data: { policyRevisionId: policy.id, ruleId: rule.id, ruleVersionId: version.id } });
+      }
+      await prisma.detectionPolicyRevision.update({ where: { id: policy.id }, data: { sealedAt: new Date() } });
+      await prisma.detectionPolicyActivation.create({ data: { key: 'global', policyRevisionId: policy.id } });
+      detectionWorker = startDetectionWorker({ db: prisma, logger: require('../src/config/logger'),
+        config: { enabled: true, pollMs: 100, concurrency: 2, batch: 4, leaseMs: 30000, backoffBaseMs: 100, backoffMaxMs: 1000 } });
+    }
     const image = path.join(storage, `${marker}.exe`);
     await copyFile(path.join(process.env.SystemRoot, 'System32', 'cmd.exe'), image);
     const processOptions = {
@@ -500,6 +526,15 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
     const categories = ['PROCESS', 'FILE', ...(networkFixture ? ['NETWORK'] : []), ...(securityFixture ? ['WINDOWS_SECURITY'] : [])];
     assert.deepEqual(new Set(recovered.filter(({ producerEventId }) => lostBatch.includes(producerEventId))
       .map(({ category }) => category)), new Set(categories));
+    if (detectionFixture) {
+      const eventIds = recovered.filter(({ category }) => category !== 'WINDOWS_SECURITY').map(({ id }) => id);
+      const selected = { endpointId: endpoint.id, eventId: { in: eventIds } };
+      await wait('native detections persisted after replay', async () =>
+        await prisma.detectionJob.count({ where: { ...selected, status: 'COMPLETED', matchCount: 1 } }) === eventIds.length);
+      assert.equal(await prisma.detection.count({ where: selected }), eventIds.length);
+      assert.equal(await prisma.alert.count(), 0);
+      t.diagnostic(`Native collector detections reconciled: ${eventIds.length} distinct source Events and zero alerts.`);
+    }
     if (securityFixture) {
       const audit = recovered.filter(({ category }) => category === 'WINDOWS_SECURITY');
       assert.equal(audit.length, 2);

@@ -25,6 +25,15 @@ const environmentSchema = z.object({
   AGENT_RENEWAL_DAYS: integer(1, 90, 30),
   ENDPOINT_OFFLINE_THRESHOLD_SECONDS: z.coerce.number().int().min(1).max(604800).default(900),
   ENDPOINT_STATUS_CHECK_INTERVAL_SECONDS: z.coerce.number().int().min(1).max(3600).default(60),
+  DETECTION_SCHEDULING_ENABLED: z.stringbool({ truthy: ['true'], falsy: ['false'] }).default(false),
+  DETECTION_WORKER_ENABLED: z.stringbool({ truthy: ['true'], falsy: ['false'] }).default(false),
+  DETECTION_POLL_MS: integer(50, 60000, 1000),
+  DETECTION_CLAIM_BATCH: integer(1, 16, 4),
+  DETECTION_CONCURRENCY: integer(1, 8, 2),
+  DETECTION_LEASE_MS: integer(1000, 300000, 30000),
+  DETECTION_MAX_ATTEMPTS: integer(1, 20, 5),
+  DETECTION_BACKOFF_BASE_MS: integer(50, 30000, 500),
+  DETECTION_BACKOFF_MAX_MS: integer(50, 300000, 30000),
   ENROLLMENT_ALLOW_LOOPBACK_HTTP: z.enum(['true', 'false']).default('false').transform((value) => value === 'true'),
   ENROLLMENT_TRUSTED_PROXY_IP: z.string().refine((value) => isIP(value) !== 0, 'Expected a proxy IP address').optional(),
   WS_ALLOWED_ORIGINS: z.string().default('http://localhost:5173,http://127.0.0.1:5173')
@@ -43,6 +52,9 @@ const environmentSchema = z.object({
   WS_PING_INTERVAL_MS: integer(100, 60000, 30000),
   WS_MAX_AGE_SECONDS: integer(1, 86400, 1800),
 }).superRefine((environment, context) => {
+  if (environment.DETECTION_BACKOFF_BASE_MS > environment.DETECTION_BACKOFF_MAX_MS) {
+    context.addIssue({ code: 'custom', path: ['DETECTION_BACKOFF_MAX_MS'], message: 'Must cover the base retry delay' });
+  }
   if (environment.ENDPOINT_OFFLINE_THRESHOLD_SECONDS
     < 2 * environment.AGENT_HEARTBEAT_INTERVAL_SECONDS + environment.ENDPOINT_STATUS_CHECK_INTERVAL_SECONDS) {
     context.addIssue({
