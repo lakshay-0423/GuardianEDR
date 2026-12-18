@@ -10,6 +10,7 @@ const { openFixtures, prismaMigrate } = require('./disposableDatabase');
 const { configureFixture, issueAgentFixture } = require('./httpFixture');
 const { prepareBuiltInRule } = require('../src/validations/detectionRule.validation');
 const { registerProcessRule } = require('../src/services/processDetectionRules');
+const { registerFileRule } = require('../src/services/fileDetectionRules');
 const fixtureRule = require('./detectionRule.fixture');
 const fixtures = require('./fixtures/telemetry-v1.json');
 
@@ -80,6 +81,7 @@ const completed = (eventId, endpointId) => until('job completion', async () => {
   const job = await readJob(eventId, endpointId);
   return job?.status === 'COMPLETED' && job;
 });
+
 const addPolicy = async (revision, expected = 'fixture.exe') => {
   const draft = await db.detectionPolicyRevision.create({ data: { revision } });
   const { key, ...versionData } = prepareBuiltInRule({ ...fixtureRule(), version: revision,
@@ -360,6 +362,46 @@ test('process rule registration is immutable, inactive by default, and evaluatio
     assert.deepEqual(new Set(detections.map(({ ruleVersionId }) => ruleVersionId)), new Set(versions.map(({ id }) => id)));
     assert.ok(detections.every((item) => item.endpointId === job.endpointId && item.policyRevisionId === revision.id
       && item.severity === 'LOW' && item.confidence === (item.ruleVersionId === imagePath.id ? 'MEDIUM' : 'LOW')));
+  }
+  assert.equal(await db.alert.count(), 0);
+});
+
+test('file rule registration and scheduled replay preserve version and endpoint identity', async () => {
+  const config = { pattern: 'rename-pair', name: 'fixture-pg', version: 1,
+  previousPath: 'C:\\Fixture\\original.txt', path: 'C:\\Fixture\\renamed.dat' };
+  const activation = await db.detectionPolicyActivation.findUniqueOrThrow({ where: { key: 'global' } });
+  const [version, repeated] = await Promise.all([registerFileRule(db, config), registerFileRule(db, config)]);
+  assert.equal(version.id, repeated.id);
+  await assert.rejects(registerFileRule(db, { ...config, path: 'C:\\Fixture\\different.dat' }), /different content/);
+  assert.deepEqual(await db.detectionPolicyActivation.findUniqueOrThrow({ where: { key: 'global' } }), activation);
+  const revision = await db.detectionPolicyRevision.create({ data: { revision: 5 } });
+  await db.detectionPolicyRule.create({ data: { policyRevisionId: revision.id, ruleId: version.ruleId, ruleVersionId: version.id } });
+  await db.detectionPolicyRevision.update({ where: { id: revision.id }, data: { sealedAt: new Date() } });
+  await db.detectionPolicyActivation.update({ where: { key: 'global' }, data: { policyRevisionId: revision.id } });
+  const foreignOwner = await db.user.create({ data: { email: 'file-rule-foreign@example.test', passwordHash: 'fixture' } });
+  const foreign = await makeEndpoint(foreignOwner.id);
+  const other = await issueAgentFixture(db, foreign);
+  const payload = { previousPath: config.previousPath, path: config.path, extension: '.dat', fileName: 'renamed.dat' };
+  const input = event(fixtures.file, payload);
+  const distinct = event(fixtures.file, payload);
+  const negative = event(fixtures.file, { ...payload, previousPath: 'C:\\Unrelated\\original.txt' });
+  for (const item of [input, distinct, negative]) assert.equal((await post(item)).status, 201);
+  assert.equal((await post(input)).status, 200);
+  assert.equal((await post(input, { token: other.agentToken })).status, 201);
+  assert.equal((await post(input, { token: other.agentToken })).status, 200);
+  const worker = await child('worker');
+  const jobs = await Promise.all([completed(input.eventId), completed(distinct.eventId),
+    completed(input.eventId, foreign.id), completed(negative.eventId)]);
+  await terminate(worker);
+  assert.equal(new Set(jobs.map(({ eventId }) => eventId)).size, 4);
+  assert.deepEqual(jobs.map(({ matchCount }) => matchCount), [1, 1, 1, 0]);
+  assert.equal(jobs[3].nonmatchCount, 1);
+  const detections = await db.detection.findMany({ where: { ruleVersionId: version.id } });
+  assert.equal(detections.length, 3);
+  for (const job of jobs.slice(0, 3)) {
+    const match = detections.find(({ eventId }) => eventId === job.eventId);
+    assert.equal(match?.endpointId, job.endpointId);
+    assert.deepEqual(match.evidence.conditions.map(({ observed }) => observed), [config.previousPath, config.path, '.dat']);
   }
   assert.equal(await db.alert.count(), 0);
 });

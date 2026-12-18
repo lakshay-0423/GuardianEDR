@@ -28,7 +28,7 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
   frontend.use(express.static(path.resolve(__dirname, '../../frontend/dist')));
   frontend.get(['/login', '/events', '/events/files', '/events/network', '/events/security'],
     (_, res) => res.sendFile(path.resolve(__dirname, '../../frontend/dist/index.html')));
-  let app, browser, prisma, ws, server, agent, latestAgentBearer, detectionWorker, processIndicator;
+  let app, browser, prisma, ws, server, agent, latestAgentBearer, detectionWorker, processIndicator, fileIndicator;
   let unavailable = false;
   let loseNextBatch = false;
   let lostBatch;
@@ -327,6 +327,8 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
       return (await port)[0];
     };
     const marker = `guardianfixture${randomUUID().replaceAll('-', '').slice(0, 12)}`;
+    const createdPath = path.join(storage, 'fixture-created.txt');
+    const renamedPath = path.join(storage, 'fixture-renamed.txt');
     if (detectionFixture) {
       const { prepareBuiltInRule } = require('../src/validations/detectionRule.validation');
       const { startDetectionWorker } = require('../src/services/detectionWorker.service');
@@ -338,8 +340,13 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
       await prisma.detectionPolicyRule.create({ data: {
         policyRevisionId: policy.id, ruleId: processIndicator.ruleId, ruleVersionId: processIndicator.id,
       } });
+      const { registerFileRule } = require('../src/services/fileDetectionRules');
+      fileIndicator = await registerFileRule(prisma, { pattern: 'rename-pair', name: 'fixture-native', version: 1,
+        previousPath: createdPath, path: renamedPath });
+      await prisma.detectionPolicyRule.create({ data: {
+        policyRevisionId: policy.id, ruleId: fileIndicator.ruleId, ruleVersionId: fileIndicator.id,
+      } });
       const definitions = [
-        ['FILE', ['FILE_CREATED', 'FILE_MODIFIED', 'FILE_DELETED', 'FILE_RENAMED'], ['windows.filesystemwatcher'], 'path'],
         ['NETWORK', ['NETWORK_CONNECTION_OBSERVED'], ['windows.network'], 'localPort'],
       ];
       for (const [category, eventTypes, sources, field] of definitions) {
@@ -470,8 +477,6 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
       if (duringOutage.exitCode === null) duringOutage.kill();
       await outageExit;
     }
-    const createdPath = path.join(storage, 'fixture-created.txt');
-    const renamedPath = path.join(storage, 'fixture-renamed.txt');
     const fileStep = async (label, operation) => {
       const prior = (await records()).length;
       await operation();
@@ -536,7 +541,7 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
       const scoped = recovered.filter(({ category }) => category !== 'WINDOWS_SECURITY');
       const eventIds = scoped.map(({ id }) => id);
       const processStarts = scoped.filter(({ category, eventType }) => category === 'PROCESS' && eventType === 'PROCESS_STARTED');
-      const matched = scoped.filter(({ eventType }) => eventType !== 'PROCESS_TERMINATED');
+      const matched = scoped.filter(({ eventType }) => ['PROCESS_STARTED', 'FILE_RENAMED', 'NETWORK_CONNECTION_OBSERVED'].includes(eventType));
       const selected = { endpointId: endpoint.id, eventId: { in: eventIds } };
       await wait('native detections persisted after replay', async () =>
         await prisma.detectionJob.count({ where: { ...selected, status: 'COMPLETED' } }) === eventIds.length);
@@ -554,6 +559,14 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
         assert.equal(found.evidence.conditions[0].observed, row.payload.processName);
       }
       assert.equal(await prisma.detection.count({ where: { endpointId: endpoint.id, ruleVersionId: processIndicator.id } }), 2);
+      const [renameEvent] = files.filter(({ eventType }) => eventType === 'FILE_RENAMED');
+      assert.ok(lostBatch.includes(renameEvent.producerEventId) && replayed.has(renameEvent.producerEventId));
+      const [fileMatch] = await prisma.detection.findMany({ where: { endpointId: endpoint.id, ruleVersionId: fileIndicator.id } });
+      assert.equal(fileMatch?.eventId, renameEvent.id);
+      assert.equal(await prisma.detection.count({ where: { ruleVersionId: fileIndicator.id } }), 1);
+      assert.deepEqual(fileMatch.evidence.conditions.map(({ observed }) => observed), [createdPath, renamedPath, '.txt']);
+      assert.equal(await prisma.detection.count({ where: { eventId: { in: files.filter((row) => row.id !== renameEvent.id).map(({ id }) => id) } } }), 0);
+      t.diagnostic('Native FileSystemWatcher rename matched once after replay. Creation, modification and deletion did not match.');
       assert.equal(await prisma.alert.count(), 0);
       t.diagnostic(`Native process indicator matched 2 distinct process starts via ${[...new Set(processStarts.map(({ source }) => source))].join(', ')}. ${eventIds.length} jobs completed, ${matched.length} detections and zero alerts.`);
     }
