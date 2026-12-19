@@ -1,5 +1,7 @@
 # Windows Security 4688 detection rules
 
+See the [rule inventory](README.md) for version 2 rationale and the [evidence contract](../detection-evidence.md) for snapshot and privacy limits. Version 1 definitions retain their existing meaning.
+
 Prompt 38 adds two opt-in rules for schema V1 `WINDOWS_SECURITY` records of type `SECURITY_EVENT_OBSERVED` from `windows.eventlog.security`. Both have LOW severity and LOW confidence in the configured observation. Registration returns the same immutable version for identical content and rejects conflicting content under the same key and version. No indicators are configured or activated by default.
 
 | Version 1 key | Required evidence and scope |
@@ -19,7 +21,7 @@ The collector requires effective Process Creation Success auditing and Security 
 
 ## Verification
 
-- `node --test backend/test/securityDetectionRules.unit.test.js` exercises versions 0–2, missing creator metadata, source isolation, large record IDs and rejected fields.
+- `node --test backend/test/securityDetectionRules.unit.test.js` exercises versions 0â€“2, missing creator metadata, source isolation, large record IDs and rejected fields.
 - `node scripts/verify.cjs detection:scheduling` exercises real PostgreSQL persistence, endpoint-local replay, and separate rule identities in a mixed four-family policy.
 - `node scripts/verify.cjs telemetry:contracts` and `node scripts/verify.cjs all` exercise the existing telemetry and general regressions.
 - `node scripts/verify.cjs detection` checks PostgreSQL detection integrity and migration compatibility.

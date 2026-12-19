@@ -2,6 +2,7 @@ const { setImmediate: yieldTurn } = require('node:timers/promises');
 const { performance } = require('node:perf_hooks');
 const queue = require('./detectionQueue.service');
 const { compileRule } = require('./detectionRuleEvaluator');
+const { buildDetectionEvidence } = require('./detectionExplanation');
 const { supportsTelemetry, parsePersistedPayload } = require('../validations/telemetry.validation');
 
 const MAX_CATEGORY_RULES = 32;
@@ -18,7 +19,7 @@ const configFromEnv = (env) => ({
 const evaluateJob = async (db, job) => {
   const event = await db.event.findUnique({
     where: { endpointId_id: { endpointId: job.endpointId, id: job.eventId } },
-    select: { category: true, eventType: true, schemaVersion: true, source: true, payload: true,
+    select: { id: true, endpointId: true, producerEventId: true, category: true, eventType: true, schemaVersion: true, source: true, payload: true,
       endpoint: { select: { ownerId: true } } },
   });
   if (!event?.endpoint.ownerId || !supportsTelemetry(event.schemaVersion, event.category, event.eventType, event.source)
@@ -49,12 +50,7 @@ const evaluateJob = async (db, job) => {
       return { failure: output.explanationCode === 'INVALID_EVENT' ? 'INVALID_EVENT' : 'INVALID_POLICY' };
     }
     if (output.outcome === 'MATCH') {
-      const evidence = event.category === 'WINDOWS_SECURITY' ? {
-        ...output.evidence, source: {
-          category: event.category, eventType: event.eventType, provider: event.source,
-          eventId: event.payload.eventId, eventVersion: event.payload.eventVersion, recordId: event.payload.recordId,
-        },
-      } : output.evidence;
+      const evidence = buildDetectionEvidence(event, job, ruleVersion, output);
       plan.matches.push({ ruleVersionId: ruleVersion.id, severity: definition.severity, confidence: definition.confidence,
         evidence, explanationCode: output.explanationCode });
     } else if (output.outcome === 'NO_MATCH') plan.nonmatches++;

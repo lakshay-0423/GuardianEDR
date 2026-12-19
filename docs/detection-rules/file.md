@@ -1,5 +1,7 @@
 # File activity detection rules
 
+See the [rule inventory](README.md) for version 2 rationale and the [evidence contract](../detection-evidence.md) for snapshot and privacy limits. Version 1 definitions retain their existing meaning.
+
 Prompt 36 adds three opt-in patterns for schema V1 FILE observations from `windows.filesystemwatcher`. Stable keys include the configured lowercase rule name and every registered version is immutable. The examples use version 1.
 
 ## Rules and evidence

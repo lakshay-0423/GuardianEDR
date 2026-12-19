@@ -22,11 +22,23 @@ const AlertDetails = ({ id }) => {
   if (error) return <p role="alert">{error}</p>;
   if (!alert) return <LoadingState label="Loading alert details" />;
   const version = alert.detection?.policyRule.ruleVersion;
+  const explanation = alert.detection?.evidence.explanation;
   return (
     <section aria-label="Alert details">
       <h3>{alert.title}</h3>
       {alert.description && <p>{alert.description}</p>}
       {version && <p>{version.rule.key} v{version.version}</p>}
+      {alert.detection && <p>Evidence confidence {alert.detection.confidence}</p>}
+      {explanation && (
+        <dl>
+          <dt>Observation</dt><dd>{explanation.summary}</dd>
+          {explanation.severityRationale && <><dt>Severity rationale</dt><dd>{explanation.severityRationale}</dd></>}
+          {explanation.confidenceRationale && <><dt>Confidence rationale</dt><dd>{explanation.confidenceRationale}</dd></>}
+          <dt>Limitations</dt><dd>{explanation.limitations}</dd>
+          {explanation.guidance && <><dt>Investigation guidance</dt><dd>{explanation.guidance}</dd></>}
+        </dl>
+      )}
+      {alert.detection?.evidence.truncated && <p>Some evidence values were omitted to fit the evidence limit.</p>}
       {alert.sourceEvent && <p>Source event {alert.sourceEvent.id}</p>}
       {alert.detection?.evidence.conditions?.map(({ conditionId, field, observed, outcome }) => (
         <p key={conditionId}>{field} {observed === undefined ? outcome : String(observed)}</p>

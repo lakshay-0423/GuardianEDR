@@ -1,3 +1,4 @@
+const { explanationPolicy } = require('./ruleExplanationPolicy');
 const { z } = require('zod');
 const { win32 } = require('node:path');
 const { ruleIdentity, windowsName, windowsPath, equals, registerBuiltInRule } = require('./builtInRuleRegistry');
@@ -20,6 +21,7 @@ const buildFileRule = (input) => {
   const rule = {
     key: `builtin.file-${config.pattern}.${config.name}`,
     version: config.version,
+    ...explanationPolicy('file', config.pattern, config.version),
     grammarVersion: 1,
     category: 'FILE',
     schemaVersions: [1],

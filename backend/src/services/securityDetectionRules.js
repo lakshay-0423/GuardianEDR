@@ -1,3 +1,4 @@
+const { explanationPolicy } = require('./ruleExplanationPolicy');
 const { z } = require('zod');
 const { ruleIdentity, windowsName, equals, registerBuiltInRule } = require('./builtInRuleRegistry');
 
@@ -13,6 +14,7 @@ const buildSecurityRule = (input) => {
   return {
     key: `builtin.security-4688-${config.pattern}.${config.name}`,
     version: config.version,
+    ...explanationPolicy('security', config.pattern, config.version),
     grammarVersion: 1,
     category: 'WINDOWS_SECURITY',
     eventTypes: ['SECURITY_EVENT_OBSERVED'],

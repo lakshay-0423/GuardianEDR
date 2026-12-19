@@ -1,3 +1,4 @@
+const { explanationPolicy } = require('./ruleExplanationPolicy');
 const { z } = require('zod');
 const { canonicalAddress } = require('../utils/networkAddress');
 const { ruleIdentity, windowsName, equals, registerBuiltInRule } = require('./builtInRuleRegistry');
@@ -32,6 +33,7 @@ const buildNetworkRule = (input) => {
   return {
     key: `builtin.network-${config.pattern}.${config.name}`,
     version: config.version,
+    ...explanationPolicy('network', config.pattern, config.version),
     grammarVersion: 1,
     category: 'NETWORK',
     eventTypes: ['NETWORK_CONNECTION_OBSERVED'],

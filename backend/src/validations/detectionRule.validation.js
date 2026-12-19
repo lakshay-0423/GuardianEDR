@@ -54,6 +54,7 @@ const group = z.strictObject({
 });
 const predicate = z.strictObject({ operator: z.string().max(32), field: z.string().max(32), value: z.unknown().optional() });
 const unique = (schema) => schema.refine((items) => new Set(items).size === items.length, 'Duplicate values');
+const explanationText = z.string().max(256).refine((value) => value.trim().length > 0 && !/[\x00-\x1f]/.test(value));
 const definition = z.strictObject({
   key: z.string().max(100).regex(/^builtin\.[a-z0-9]+(?:[.-][a-z0-9]+)*$/),
   version: integer(1, 2147483647),
@@ -66,6 +67,12 @@ const definition = z.strictObject({
   sources: unique(z.array(text(64)).min(1).max(4)),
   severity: z.enum(['LOW', 'MEDIUM', 'HIGH', 'CRITICAL']),
   confidence: z.enum(['LOW', 'MEDIUM', 'HIGH']),
+  explanationPolicy: z.strictObject({
+    severityRationale: explanationText,
+    confidenceRationale: explanationText,
+    limitations: explanationText,
+    guidance: explanationText,
+  }).optional(),
   evidenceFields: unique(z.array(text(32)).max(limits.evidence)),
   condition: z.unknown(),
 });

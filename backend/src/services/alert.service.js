@@ -54,7 +54,7 @@ const getAlert = (userId, id) => prisma.alert.findFirst({
   select: {
     ...summary, description: true, resolvedAt: true,
     sourceEvent: { select: { id: true, producerEventId: true, category: true, eventType: true, source: true, occurredAt: true } },
-    detection: { select: { id: true, evidence: true, explanationCode: true, confidence: true, evaluatedAt: true,
+    detection: { select: { id: true, evidence: true, explanationCode: true, severity: true, confidence: true, evaluatedAt: true,
       policyRevisionId: true, policyRule: { select: { ruleVersion: { select: {
         id: true, version: true, rule: { select: { key: true } },
       } } } } } },

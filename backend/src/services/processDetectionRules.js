@@ -1,3 +1,4 @@
+const { explanationPolicy } = require('./ruleExplanationPolicy');
 const { z } = require('zod');
 const { ruleIdentity: scope, windowsName: basename, windowsPath: absoluteImage, equals, registerBuiltInRule } = require('./builtInRuleRegistry');
 
@@ -40,6 +41,7 @@ const buildProcessRule = (input) => {
   return {
     key: `builtin.process-${config.pattern}.${config.name}`,
     version: config.version,
+    ...explanationPolicy('process', config.pattern, config.version),
     grammarVersion: 1,
     category: 'PROCESS',
     eventTypes: ['PROCESS_STARTED'],

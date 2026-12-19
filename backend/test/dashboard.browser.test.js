@@ -179,10 +179,16 @@ test('Chromium verifies login, isolation, notification delivery, logout, switchi
   const { materializeAlerts } = require('../src/services/alert.service');
   const queue = require('../src/services/detectionQueue.service');
   const wires = Object.values(require('./fixtures/telemetry-v1.json')).map((wire) => ({ ...wire, eventId: randomUUID() }));
+  const explanationPolicy = {
+    severityRationale: 'Limited-impact fixture observation.',
+    confidenceRationale: 'Configured metadata matched.',
+    limitations: 'Synthetic observation.',
+    guidance: '<img src=x onerror=window.fixtureUnsafe=1>',
+  };
   const policy = await prisma.detectionPolicyRevision.create({ data: { revision: 1 } });
   for (const wire of wires) {
     const rule = await registerBuiltInRule(prisma, { ...rules.ruleFor(wire), key: 'builtin.alert-fixture.' + wire.category.toLowerCase().replaceAll('_', '-'),
-      title: 'Browser alert ' + wire.category, severity: 'LOW' });
+      title: 'Browser alert ' + wire.category, severity: 'LOW', explanationPolicy });
     await prisma.detectionPolicyRule.create({ data: { policyRevisionId: policy.id, ruleId: rule.ruleId, ruleVersionId: rule.id, createAlert: true } });
   }
   const silent = await registerBuiltInRule(prisma, { ...rules.ruleFor(wires[0]), key: 'builtin.alert-fixture.silent', title: 'Silent matching rule' });
@@ -232,6 +238,9 @@ test('Chromium verifies login, isolation, notification delivery, logout, switchi
   await pa.getByRole('row', { name: /Browser alert PROCESS/ }).getByText('OPEN', { exact: true }).waitFor();
   await pa.getByRole('button', { name: title }).click();
   await pa.getByText('builtin.alert-fixture.process v1', { exact: true }).waitFor();
+  await pa.getByText(explanationPolicy.guidance, { exact: true }).waitFor();
+  assert.equal(await pa.evaluate(() => window.fixtureUnsafe), undefined);
+  assert.equal(await pa.getByRole('region', { name: 'Alert details' }).locator('img').count(), 0);
   await pa.waitForFunction(() => window.fixtureAlertHints === 4);
   assert.equal(await pb.evaluate(() => window.fixtureAlertHints), 0);
   assert.equal(await pb.getByRole('button', { name: title }).count(), 0);
@@ -243,6 +252,13 @@ test('Chromium verifies login, isolation, notification delivery, logout, switchi
     assert.equal(data.endpoint.id, ea.endpointId);
     assert.equal(data.sourceEvent.category, wire.category);
     assert.equal(data.detection.policyRule.ruleVersion.version, 1);
+    assert.equal(data.detection.severity, data.severity);
+    assert.equal(data.detection.confidence, 'LOW');
+    assert.equal(data.detection.evidence.observation.eventId, data.sourceEvent.id);
+    assert.equal(data.detection.evidence.observation.endpointId, ea.endpointId);
+    assert.equal(data.detection.evidence.observation.source, wire.source);
+    assert.equal(data.detection.evidence.evaluation.policyRevisionId, policy.id);
+    assert.equal(data.detection.evidence.explanation.guidance, explanationPolicy.guidance);
     assert.equal(await (await get(b, `/api/alerts/${item.id}`)).status, 404);
   }
   assert.equal((await get(b, `/api/alerts/${processAlert.id}`)).status, 404);
@@ -254,11 +270,19 @@ test('Chromium verifies login, isolation, notification delivery, logout, switchi
   assert.equal(listed.alerts.length, 1);
   const original = await prisma.alert.update({ where: { id: processAlert.id }, data: { status: 'RESOLVED' } });
   const index = jobs.findIndex(({ eventId }) => eventId === processAlert.sourceEventId);
+  const beforeVersionUpdate = await (await get(a, `/api/alerts/${original.id}`)).json();
+  await registerBuiltInRule(prisma, { ...rules.ruleFor(wires[0]), key: 'builtin.alert-fixture.process',
+    title: 'Revised fixture title', version: 2, severity: 'MEDIUM',
+    explanationPolicy: { ...explanationPolicy, severityRationale: 'Revised rationale.' } });
   const attempts = await Promise.all(Array.from({ length: 3 }, () => prisma.$transaction((tx) => materializeAlerts(tx, jobs[index], plans[index].matches))));
   assert.ok(attempts.every((created) => created.length === 0));
   assert.deepEqual(await prisma.alert.findUnique({ where: { id: original.id } }), original);
+  assert.deepEqual(await (await get(a, `/api/alerts/${original.id}`)).json(), beforeVersionUpdate);
   assert.equal(await prisma.alert.count(), 4);
   const [connections] = await prisma.$queryRaw`SELECT count(*)::int AS count FROM pg_stat_activity WHERE datname = current_database()`;
+  const [storage] = await prisma.$queryRaw`SELECT max(pg_column_size(evidence)) AS "maxEvidenceBytes",
+    max(octet_length((evidence->'explanation')::text)) AS "maxExplanationBytes" FROM "Detection"`;
+  t.diagnostic(`Maximum PostgreSQL evidence storage: ${storage.maxEvidenceBytes} bytes. Maximum explanation JSON text: ${storage.maxExplanationBytes} bytes.`);
   assert.equal(await prisma.detectionJob.count({ where: { status: 'COMPLETED' } }), 4);
   t.diagnostic(`Four-family Alert fixture completed 4 jobs and created 4 alerts in ${materializationMs} ms, prevented 3 materialization retries, and used ${connections.count} sampled database connections. Pending jobs: 0. Owner hints: 4. Foreign hints: 0.`);
   await pa.getByRole('button', { name: 'Sign out' }).click();

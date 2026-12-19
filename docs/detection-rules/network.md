@@ -1,5 +1,7 @@
 # Network activity detection rules
 
+See the [rule inventory](README.md) for version 2 rationale and the [evidence contract](../detection-evidence.md) for snapshot and privacy limits. Version 1 definitions retain their existing meaning.
+
 Prompt 37 adds three opt-in rule patterns for V1 NETWORK records of type `NETWORK_CONNECTION_OBSERVED` from `windows.network`. Stable keys include the configured slug and examples start at version 1. Registration uses the immutable built-in registry, so identical definitions reuse the version and changed content requires a new version.
 
 | Rule key | Required evidence | Severity / confidence |
@@ -14,7 +16,7 @@ Each rule records the condition fields as evidence and preserves the original ob
 
 `ipEquals` is an additive grammar-v1 operator restricted to NETWORK local and remote address fields. It validates IP literals with Node's network parser and uses WHATWG IPv6 serialization for canonical comparison. IPv4 and IPv6 stay distinct. Equivalent IPv6 spellings, including equivalent spellings of mapped IPv6, compare equal. IPv4-mapped IPv6 remains IPv6 and does not equal an IPv4 literal. Numeric IPv6 scopes compare by value, and a missing scope remains distinct from an explicit scope. A wildcard local binding only matches an explicitly configured wildcard of the same family and scope. Remote wildcard configurations are rejected. CIDR matching is deferred, and slash prefixes are rejected. The existing literal equality operators retain their prior behavior. Evaluation makes no DNS or network requests.
 
-Port comparisons preserve numeric zero for local observations. Configured remote ports must be 1–65535. Unavailable peers and process names cannot satisfy their comparisons. UDP and listener records fail the TCP connection kind check before any remote comparison. A numeric port supplies no application protocol identity.
+Port comparisons preserve numeric zero for local observations. Configured remote ports must be 1â€“65535. Unavailable peers and process names cannot satisfy their comparisons. UDP and listener records fail the TCP connection kind check before any remote comparison. A numeric port supplies no application protocol identity.
 
 ## Provider and investigation context
 

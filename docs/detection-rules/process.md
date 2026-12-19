@@ -1,5 +1,7 @@
 # Process activity detection rules
 
+See the [rule inventory](README.md) for version 2 rationale and the [evidence contract](../detection-evidence.md) for snapshot and privacy limits. Version 1 definitions retain their existing meaning.
+
 Prompt 35 supplies three configurable built-in rule patterns. A configuration supplies a stable lowercase slug and a positive immutable version. Examples below use version **1** and the synthetic slug `example`. Production installs contain no preconfigured indicators and activate none of these rules at startup.
 
 ## Supported observations
