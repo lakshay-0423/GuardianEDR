@@ -106,7 +106,7 @@ const authorizedOperation = (identity, action) => prisma.$transaction(async (tx)
     select: { id: true },
   });
   if (!session) throw denied();
-  return action(tx, endpoint.id);
+  return action(tx, endpoint.id, endpoint.ownerId);
 });
 
 module.exports = { authorizeRecovery, authorizedOperation, cancelRecovery, createSession, recover, refresh, revoke };

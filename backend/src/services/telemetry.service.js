@@ -4,6 +4,7 @@ const { authorizedOperation } = require('./agentCredentials.service');
 const { eventFields, projectEvent } = require('./eventProjection');
 const env = require('../config/env');
 const logger = require('../config/logger');
+const { resolvePolicy } = require('./ownerDetection.service');
 
 // Only validated producer fields enter this record. The database sets createdAt.
 const normalize = (endpointId, input) => ({
@@ -50,11 +51,10 @@ const persistEvent = async (db, endpointId, input, scheduling) => {
 };
 
 const withScheduling = async (identity, operation) => {
-  const committed = await authorizedOperation(identity, async (db, endpointId) => {
-    const policy = env.DETECTION_SCHEDULING_ENABLED && await db.detectionPolicyActivation.findUnique({
-      where: { key: 'global' }, select: { policyRevisionId: true },
-    });
-    const scheduling = { policyRevisionId: policy?.policyRevisionId, events: [], duplicates: 0 };
+  const committed = await authorizedOperation(identity, async (db, endpointId, ownerId) => {
+    const policy = env.DETECTION_SCHEDULING_ENABLED && await resolvePolicy(db, ownerId);
+    const scheduling = { policyRevisionId: policy?.enabled && (policy.scope === 'GLOBAL' || policy.enabledRules) ? policy.id : null,
+      events: [], duplicates: 0 };
     const response = await operation(db, endpointId, scheduling);
     if (scheduling.events.length) await db.detectionJob.createMany({ data: scheduling.events });
     return { response, scheduled: scheduling.events.length, duplicates: scheduling.duplicates };

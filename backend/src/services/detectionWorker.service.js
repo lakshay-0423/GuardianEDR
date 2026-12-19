@@ -26,8 +26,11 @@ const evaluateJob = async (db, job) => {
       || !parsePersistedPayload(event.schemaVersion, event.category, event.eventType, event.payload)?.success) {
     return { failure: 'INVALID_EVENT' };
   }
+  const policy = await db.detectionPolicyRevision.findUnique({ where: { id: job.policyRevisionId },
+    select: { ownerId: true, enabled: true } });
+  if (!policy?.enabled || (policy.ownerId && policy.ownerId !== event.endpoint.ownerId)) return { failure: 'INVALID_POLICY' };
   const memberships = await db.detectionPolicyRule.findMany({
-    where: { policyRevisionId: job.policyRevisionId, ruleVersion: { category: event.category } },
+    where: { policyRevisionId: job.policyRevisionId, enabled: true, ruleVersion: { category: event.category } },
     orderBy: { ruleVersionId: 'asc' }, take: MAX_CATEGORY_RULES + 1,
     select: { ruleVersion: { select: { id: true, version: true, category: true, definition: true,
       rule: { select: { key: true } } } } },

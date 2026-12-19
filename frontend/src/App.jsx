@@ -4,6 +4,7 @@ import useAuth from './auth/useAuth';
 import LoadingState from './components/LoadingState';
 import DashboardPage from './pages/DashboardPage';
 import AlertsPage from './pages/AlertsPage';
+import DetectionRulesPage from './pages/DetectionRulesPage';
 import EventLogsPage from './pages/EventLogsPage';
 import LoginPage from './pages/LoginPage';
 
@@ -36,7 +37,7 @@ const App = () => {
       navigate('/login', true);
     }
 
-    if (isAuthenticated && path !== '/' && path !== '/alerts' && !eventCategories.has(path)) {
+    if (isAuthenticated && path !== '/' && path !== '/alerts' && path !== '/detection-rules' && !eventCategories.has(path)) {
       navigate('/', true);
     }
   }, [isAuthenticated, isReady, navigate, path]);
@@ -53,6 +54,7 @@ const App = () => {
     return <EventLogsPage key={`${user.id}:${path}`} category={eventCategories.get(path)} />;
   }
   if (path === '/alerts') return <AlertsPage key={user.id} />;
+  if (path === '/detection-rules') return <DetectionRulesPage key={user.id} />;
   return <DashboardPage key={user.id} />;
 };
 

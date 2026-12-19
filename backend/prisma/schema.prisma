@@ -48,6 +48,10 @@ model User {
   refreshTokens RefreshToken[]
   enrollmentTokens EnrollmentToken[]
   dashboardSessions DashboardSession[]
+  detectionRules DetectionRule[]
+  detectionPolicies DetectionPolicyRevision[]
+  detectionActivation OwnerDetectionActivation?
+  detectionAudit DetectionConfigurationAudit[]
 
   @@index([createdAt])
 }
@@ -204,6 +208,11 @@ model DetectionRule {
   origin    DetectionRuleOrigin @default(BUILT_IN)
   createdAt DateTime @default(now()) @db.Timestamptz(3)
   versions  DetectionRuleVersion[]
+  ownerId   String? @db.Uuid
+  label     String? @db.VarChar(48)
+  owner     User? @relation(fields: [ownerId], references: [id], onDelete: Restrict)
+
+  @@index([ownerId, createdAt, id])
 }
 
 model DetectionRuleVersion {
@@ -222,12 +231,42 @@ model DetectionRuleVersion {
 
 model DetectionPolicyRevision {
   id        String @id @default(uuid()) @db.Uuid
-  revision  Int @unique
+  revision  Int
+  ownerId   String? @db.Uuid
+  owner     User? @relation(fields: [ownerId], references: [id], onDelete: Restrict)
+  enabled   Boolean @default(true)
+  requestId String? @db.Uuid
   createdAt DateTime @default(now()) @db.Timestamptz(3)
   sealedAt  DateTime? @db.Timestamptz(3)
   rules     DetectionPolicyRule[]
   jobs      DetectionJob[]
   active   DetectionPolicyActivation?
+  ownerActivation OwnerDetectionActivation[]
+
+  @@unique([ownerId, revision])
+  @@unique([ownerId, requestId])
+  @@unique([ownerId, id])
+}
+
+model OwnerDetectionActivation {
+  ownerId          String @id @db.Uuid
+  policyRevisionId String @db.Uuid
+  owner            User @relation(fields: [ownerId], references: [id], onDelete: Restrict)
+  policy           DetectionPolicyRevision @relation(fields: [ownerId, policyRevisionId], references: [ownerId, id], onDelete: Restrict, onUpdate: Restrict)
+}
+
+model DetectionConfigurationAudit {
+  id                 String @id @default(uuid()) @db.Uuid
+  ownerId            String @db.Uuid
+  owner              User @relation(fields: [ownerId], references: [id], onDelete: Restrict)
+  actorId            String @db.Uuid
+  action             String @db.VarChar(32)
+  previousRevisionId String? @db.Uuid
+  newRevisionId      String? @db.Uuid
+  ruleIds            Json
+  createdAt          DateTime @default(now()) @db.Timestamptz(3)
+
+  @@index([ownerId, createdAt, id])
 }
 
 model DetectionPolicyActivation {
@@ -238,6 +277,7 @@ model DetectionPolicyActivation {
 }
 
 model DetectionPolicyRule {
+  enabled          Boolean @default(true)
   createAlert      Boolean @default(false)
   policyRevisionId String @db.Uuid
   ruleId           String @db.Uuid

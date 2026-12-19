@@ -533,3 +533,98 @@ test('an alert survives a worker exit after commit and is not recreated on resta
   assert.equal(await db.alert.count({ where: { sourceEventId: another.eventId } }), 1);
   assert.equal(await queue.complete(db, committed.job, { matches: [], nonmatches: 0, indeterminate: 0 }), 'STALE');
 });
+
+test('owners activate isolated revisions and the database rejects foreign membership', async () => {
+  const auth = async (email) => {
+    const response = await fetch(http.base + '/api/auth/register', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email, password: 'Synthetic configuration password 41' }),
+    });
+    assert.equal(response.status, 201);
+    return (await response.json()).data;
+  };
+  const api = async (account, route, body, status = 200) => {
+    const response = await fetch(http.base + '/api/detection' + route, {
+      method: body === undefined ? 'GET' : 'POST',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer ' + account.tokens.accessToken },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    assert.equal(response.status, status, route);
+    return (await response.json()).data;
+  };
+  const [a, b] = await Promise.all([auth('policy-a@example.test'), auth('policy-b@example.test')]);
+  const [ea, eb] = await Promise.all([makeEndpoint(a.user.id), makeEndpoint(b.user.id)]);
+  const [agentA, agentB] = await Promise.all([issueAgentFixture(db, ea), issueAgentFixture(db, eb)]);
+  const config = (basename) => ({ label: basename, template: 'PROCESS:basename', indicators: { basenames: [basename] } });
+  const runA = await api(a, '/rules', config('fixture.exe'), 201);
+  const runB = await api(b, '/rules', config('other.exe'), 201);
+  const versionA = runA.versions[0].id;
+  const versionB = runB.versions[0].id;
+  assert.equal((await api(a, '/templates')).length, 11);
+  assert.deepEqual((await api(a, '/rules')).items.map(({ id }) => id), [runA.id]);
+  assert.equal((await api(a, '/policy')).scope, 'GLOBAL');
+  await api(a, '/rules', { ...config('fixture.exe'), ownerId: b.user.id }, 400);
+  const wire = event();
+  assert.equal((await api(a, '/preview', { ruleVersionId: versionA, event: wire })).outcome, 'MATCH');
+  await api(a, '/preview', { ruleVersionId: versionB, event: wire }, 404);
+  await api(a, '/preview', { ruleVersionId: versionA, event: wire, eventId: randomUUID() }, 400);
+  assert.equal((await api(a, '/audit')).items.length, 1);
+  const policy = (ruleVersionId, expectedRevisionId = null, enabled = true) => ({
+    expectedRevisionId, requestId: randomUUID(), enabled, rules: [{ ruleVersionId, enabled: true, createAlert: true }],
+  });
+  await api(a, '/policy', policy(versionB), 404);
+  const submitted = policy(versionA);
+  const pointerA = await api(a, '/policy', submitted);
+  assert.equal((await api(a, '/policy', submitted)).id, pointerA.id);
+  const pointerB = await api(b, '/policy', policy(versionB));
+  assert.notEqual(pointerA.id, pointerB.id);
+  assert.deepEqual((await api(a, '/history')).items.map(({ id }) => id), [pointerA.id]);
+  assert.equal((await api(a, '/audit')).items.length, 2);
+  assert.equal((await api(b, '/policy')).id, pointerB.id);
+  await api(a, '/policy', policy(versionA, pointerB.id), 409);
+  const authDenied = await fetch(http.base + '/api/detection/policy', {
+    headers: { authorization: 'Bearer ' + agentA.agentToken },
+  });
+  assert.equal(authDenied.status, 401);
+
+  const draft = await db.detectionPolicyRevision.create({ data: { ownerId: a.user.id, revision: 99, requestId: randomUUID() } });
+  await assert.rejects(db.detectionPolicyRule.create({ data: {
+    policyRevisionId: draft.id, ruleId: runB.id, ruleVersionId: versionB,
+  } }), /owner mismatch/i);
+  await assert.rejects(db.detectionPolicyActivation.update({ where: { key: 'global' },
+    data: { policyRevisionId: pointerA.id } }), /owner mismatch/i);
+  assert.equal((await post(wire, { token: agentA.agentToken })).status, 201);
+  assert.equal((await post(wire, { token: agentB.agentToken })).status, 201);
+  const pending = await readJob(wire.eventId, ea.id);
+  assert.equal(pending.policyRevisionId, pointerA.id);
+  assert.equal((await readJob(wire.eventId, eb.id)).policyRevisionId, pointerB.id);
+
+  const contenders = [policy(versionA, pointerA.id, false), policy(versionA, pointerA.id, false)];
+  const duringActivation = event();
+  const [racing, ...results] = await Promise.all([post(duringActivation, { token: agentA.agentToken }),
+    ...contenders.map((body) => fetch(http.base + '/api/detection/policy', {
+    method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + a.tokens.accessToken },
+    body: JSON.stringify(body),
+  }))]);
+  assert.deepEqual(results.map(({ status }) => status).sort(), [200, 409]);
+  assert.equal(racing.status, 201);
+  const racingJob = await readJob(duringActivation.eventId, ea.id);
+  if (racingJob) assert.equal(racingJob.policyRevisionId, pointerA.id);
+  assert.equal((await post(wire, { token: agentA.agentToken })).status, 200);
+  assert.equal((await readJob(wire.eventId, ea.id)).id, pending.id);
+  const future = event();
+  assert.equal((await post(future, { token: agentA.agentToken })).status, 201);
+  assert.equal(await readJob(future.eventId, ea.id), null);
+  assert.equal((await post(future, { token: agentB.agentToken })).status, 201);
+  assert.equal((await readJob(future.eventId, eb.id)).policyRevisionId, pointerB.id);
+  const worker = await child('worker');
+  const [done, noMatch] = await Promise.all([completed(wire.eventId, ea.id), completed(wire.eventId, eb.id),
+    completed(future.eventId, eb.id), ...(racingJob ? [completed(duringActivation.eventId, ea.id)] : [])]);
+  await terminate(worker);
+  assert.equal(done.matchCount, 1);
+  assert.equal(noMatch.matchCount, 0);
+  const alert = await db.alert.findFirstOrThrow({ where: { endpointId: ea.id }, include: { detection: true } });
+  assert.equal(alert.detection.policyRevisionId, pointerA.id);
+  assert.equal(alert.detection.ruleVersionId, versionA);
+  assert.equal(await db.alert.count({ where: { endpointId: eb.id } }), 0);
+});

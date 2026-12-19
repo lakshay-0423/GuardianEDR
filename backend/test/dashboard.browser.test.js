@@ -12,7 +12,7 @@ test('Chromium verifies login, isolation, notification delivery, logout, switchi
   prismaMigrate('deploy', url);
   const frontend = express();
   frontend.use(express.static(path.resolve(__dirname, '../../frontend/dist')));
-  frontend.get(['/login', '/events', '/alerts'], (req, res) => res.sendFile(path.resolve(__dirname, '../../frontend/dist/index.html')));
+  frontend.get(['/login', '/events', '/alerts', '/detection-rules'], (req, res) => res.sendFile(path.resolve(__dirname, '../../frontend/dist/index.html')));
   let backend, dropAlertAck = false;
   const { server, base } = await loopbackServer((req, res) => {
     if (dropAlertAck && req.url === '/api/agent/events/batch') {
@@ -310,4 +310,48 @@ test('Chromium verifies login, isolation, notification delivery, logout, switchi
   await pa.getByRole('button', { name: 'Historical fixture alert' }).click();
   await pa.getByRole('region', { name: 'Alert details' }).getByText('Historical fixture alert', { exact: true }).waitFor();
   assert.equal(await pa.getByText('Ownerless fixture', { exact: true }).count(), 0);
+  await pa.getByRole('button', { name: 'Sign out' }).click();
+  await login(pa, a);
+  await pa.getByRole('link', { name: 'Detection Rules' }).click();
+  await pa.getByText(/Trusted global policy/).waitFor();
+  await pa.getByLabel('Rule template').selectOption('PROCESS:basename');
+  await pa.getByLabel('Rule label').fill('Private process fixture');
+  await pa.getByLabel('Basenames (comma separated)').fill('fixture.exe');
+  await pa.getByRole('button', { name: 'Save rule' }).click();
+  const configured = pa.getByRole('region', { name: 'Private process fixture' });
+  await configured.getByRole('button', { name: 'Preview rule' }).click();
+  await pa.getByRole('region', { name: 'Simulation result' }).getByText(/^MATCH /).waitFor();
+  const currentWire = JSON.parse(await pa.getByLabel('Synthetic Event JSON').inputValue());
+  await pa.getByLabel('Synthetic Event JSON').fill(JSON.stringify({
+    ...currentWire, payload: { ...currentWire.payload, processName: 'unrelated.exe' },
+  }));
+  await configured.getByRole('button', { name: 'Preview rule' }).click();
+  await pa.getByRole('region', { name: 'Simulation result' }).getByText(/^NO_MATCH /).waitFor();
+  assert.equal(await prisma.detectionJob.count(), 4);
+  await configured.getByLabel('Enable rule').check();
+  await configured.getByLabel('Generate alerts').check();
+  await pa.getByRole('button', { name: 'Activate policy' }).click();
+  await pa.getByRole('status').getByText('Policy revision 1 activated.').waitFor();
+  const sendProcess = async () => post('/api/agent/events', { ...wires[0], eventId: randomUUID() },
+    { authorization: `Bearer ${ea.agentToken}` });
+  const scheduled = await sendProcess();
+  const [ownedJob] = await queue.claim(prisma, 8, 30000);
+  assert.equal(ownedJob.eventId, scheduled.event.id);
+  const ownedPlan = await evaluateJob(prisma, ownedJob);
+  assert.equal(ownedPlan.matches.length, 1);
+  assert.equal(await queue.complete(prisma, ownedJob, ownedPlan), 'COMPLETED');
+  assert.equal(await prisma.alert.count({ where: { sourceEventId: ownedJob.eventId } }), 1);
+  await configured.getByLabel('Enable rule').uncheck();
+  await pa.getByRole('button', { name: 'Activate policy' }).click();
+  await pa.getByRole('status').getByText('Policy revision 2 activated.').waitFor();
+  const later = await sendProcess();
+  assert.equal(await prisma.detectionJob.count({ where: { eventId: later.event.id } }), 0);
+  await pa.getByText('Revision 2 · Enabled', { exact: true }).waitFor();
+  await pa.getByRole('button', { name: 'Sign out' }).click();
+  await login(pa, b);
+  await pa.getByRole('link', { name: 'Detection Rules' }).click();
+  await pa.getByText(/Trusted global policy/).waitFor();
+  assert.equal(await pa.getByText('Private process fixture', { exact: true }).count(), 0);
+  assert.equal(await pa.getByText('POLICY_ACTIVATED', { exact: false }).count(), 0);
+  t.diagnostic('Chromium verified private rule creation, positive and negative simulation, policy activation, generated alert, disablement, history and account switching.');
 });

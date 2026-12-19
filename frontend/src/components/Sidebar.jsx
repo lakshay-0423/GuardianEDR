@@ -33,6 +33,10 @@ const Sidebar = () => {
         className={`sidebar__link ${currentPath === '/alerts' ? 'active' : ''}`}>
         Alerts
       </a>
+      <a href="/detection-rules" aria-current={currentPath === '/detection-rules' ? 'page' : undefined}
+        className={`sidebar__link ${currentPath === '/detection-rules' ? 'active' : ''}`}>
+        Detection Rules
+      </a>
     </nav>
 
   </aside>

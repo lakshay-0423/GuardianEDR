@@ -57,12 +57,38 @@ before(async () => {
   const alert = await upgrade.alert.create({
     data: alertData(historicalEndpoint.id, history.id), select: historicalAlertFields,
   });
+  prismaMigrate('deploy', upgradeUrl, previousMigrationSchema('20261219110000_owner_detection_policy'));
+  const historicalOwner = await owner(upgrade);
+  const historicalOwned = await endpoint(upgrade, historicalOwner.id);
+  const ownedEvent = await event(upgrade, historicalOwned.id);
+  const ruleId = randomUUID();
+  const policyRevisionId = randomUUID();
+  const key = 'builtin.historical-owner-migration';
+  await upgrade.$executeRaw`INSERT INTO "DetectionRule" (id, key) VALUES (${ruleId}::uuid, ${key})`;
+  const { key: ignored, ...prepared } = prepareBuiltInRule({ ...definition(), key });
+  assert.equal(ignored, key);
+  const historicalRule = await upgrade.detectionRuleVersion.create({ data: { ...prepared, ruleId } });
+  const v2 = await upgrade.detectionRuleVersion.create({ data: { ...prepared, ruleId, version: 2 } });
+  await upgrade.$executeRaw`INSERT INTO "DetectionPolicyRevision" (id, revision) VALUES (${policyRevisionId}::uuid, 1)`;
+  await upgrade.$executeRaw`INSERT INTO "DetectionPolicyRule" ("policyRevisionId", "ruleId", "ruleVersionId", "createAlert")
+    VALUES (${policyRevisionId}::uuid, ${ruleId}::uuid, ${historicalRule.id}::uuid, true)`;
+  await upgrade.$executeRaw`UPDATE "DetectionPolicyRevision" SET "sealedAt" = clock_timestamp() WHERE id = ${policyRevisionId}::uuid`;
+  await upgrade.detectionPolicyActivation.create({ data: { key: 'global', policyRevisionId } });
+  const oldJob = await upgrade.detectionJob.create({ data: { policyRevisionId, endpointId: historicalOwned.id, eventId: ownedEvent.id } });
+  const oldDetection = await upgrade.detection.create({ data: { policyRevisionId, endpointId: historicalOwned.id,
+    eventId: ownedEvent.id, ruleVersionId: historicalRule.id, severity: 'LOW', confidence: 'LOW',
+    evidence: { processId: 1 }, explanationCode: 'fixture' } });
+  const generated = await upgrade.alert.create({ data: { ...alertData(historicalOwned.id, ownedEvent.id), detectionId: oldDetection.id } });
   prismaMigrate('deploy', upgradeUrl);
   assert.match(prismaMigrate('status', upgradeUrl), /up to date/i);
   assert.deepEqual(await upgrade.event.findUniqueOrThrow({ where: { id: history.id } }), history);
   assert.deepEqual(await upgrade.alert.findUniqueOrThrow({ where: { id: alert.id } }), { ...alert, detectionId: null });
-  assert.equal(await upgrade.detectionJob.count(), 0);
-  assert.equal(await upgrade.detection.count(), 0);
+  assert.deepEqual(await upgrade.detectionJob.findUnique({ where: { id: oldJob.id } }), oldJob);
+  assert.deepEqual(await upgrade.detection.findUnique({ where: { id: oldDetection.id } }), oldDetection);
+  assert.deepEqual(await upgrade.alert.findUnique({ where: { id: generated.id } }), generated);
+  assert.deepEqual(await upgrade.detectionRuleVersion.findUnique({ where: { id: historicalRule.id } }), historicalRule);
+  assert.deepEqual(await upgrade.detectionRuleVersion.findUnique({ where: { id: v2.id } }), v2);
+  assert.equal((await upgrade.detectionPolicyActivation.findUnique({ where: { key: 'global' } })).policyRevisionId, policyRevisionId);
 
   const a = await endpoint(inconsistent, null);
   const b = await endpoint(inconsistent, null);
