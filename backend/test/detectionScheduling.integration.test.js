@@ -449,3 +449,54 @@ test('network policies preserve rule provenance and isolate endpoint replay iden
   }
   assert.equal(await db.alert.count(), 0);
 });
+
+test('Security rules preserve exact source record IDs and endpoint-local replay under a mixed policy', async () => {
+  const { registerSecurityRule } = require('../src/services/securityDetectionRules');
+  const config = { pattern: 'basename', name: 'fixture-pg', version: 1, basenames: ['pid.exe'] };
+  const [version, repeated] = await Promise.all([registerSecurityRule(db, config), registerSecurityRule(db, config)]);
+  assert.equal(version.id, repeated.id);
+  await assert.rejects(registerSecurityRule(db, { ...config, basenames: ['different.exe'] }), /different content/);
+  const pair = await registerSecurityRule(db, { pattern: 'creator-child', name: 'fixture-pg', version: 1,
+    creator: 'launcher.exe', child: 'pid.exe' });
+  const revision = await db.detectionPolicyRevision.create({ data: { revision: 7 } });
+  const versions = await db.detectionRuleVersion.findMany({ where: { version: 1, category: { in: ['PROCESS', 'FILE', 'NETWORK'] },
+    rule: { key: { endsWith: '.fixture-pg' } } } });
+  await db.detectionPolicyRule.createMany({ data: [...versions, version, pair].map((item) => ({
+    policyRevisionId: revision.id, ruleId: item.ruleId, ruleVersionId: item.id,
+  })) });
+  await db.detectionPolicyRevision.update({ where: { id: revision.id }, data: { sealedAt: new Date() } });
+  await db.detectionPolicyActivation.update({ where: { key: 'global' }, data: { policyRevisionId: revision.id } });
+  const foreignOwner = await db.user.create({ data: { email: 'security-rule-foreign@example.test', passwordHash: 'fixture' } });
+  const foreign = await makeEndpoint(foreignOwner.id);
+  const other = await issueAgentFixture(db, foreign);
+  const security = Object.values(fixtures).find(({ category }) => category === 'WINDOWS_SECURITY');
+  const recordId = '18446744073709551615';
+  const input = event(security, { processName: 'pid.exe', eventVersion: 2, parentProcessName: 'launcher.exe', recordId });
+  const v0 = event(security, { processName: 'pid.exe', eventVersion: 0, parentProcessName: null, recordId });
+  const processRow = event(fixtures.process, { processId: input.payload.processId, processName: 'pid.exe' });
+  const fileRow = event(fixtures.file, { previousPath: 'C:\\Fixture\\original.txt', path: 'C:\\Fixture\\renamed.dat',
+    extension: '.dat', fileName: 'renamed.dat' });
+  const networkRow = event(fixtures.network, { protocol: 'TCP', observationKind: 'TCP_CONNECTION', state: 'Established',
+    localAddress: '::1', remoteAddress: '2001:db8::2', remotePort: 443 });
+  const batch = { events: [input, v0, processRow, fileRow, networkRow] };
+  assert.ok((await post(batch)).data.results.every(({ status }) => status === 'accepted'));
+  assert.equal((await post(input)).status, 200);
+  assert.equal((await post(input, { token: other.agentToken })).status, 201);
+  assert.equal((await post(input, { token: other.agentToken })).status, 200);
+  const worker = await child('worker');
+  const jobs = await Promise.all([...batch.events.map((item) => completed(item.eventId)), completed(input.eventId, foreign.id)]);
+  await terminate(worker);
+  assert.deepEqual(jobs.map(({ matchCount }) => matchCount), [2, 1, 1, 1, 1, 2]);
+  const all = await db.detection.findMany({ where: { policyRevisionId: revision.id } });
+  assert.equal(all.length, 8);
+  const found = all.filter(({ ruleVersionId }) => [version.id, pair.id].includes(ruleVersionId));
+  assert.equal(found.length, 5);
+  assert.equal(new Set(found.map(({ eventId }) => eventId)).size, 3);
+  for (const match of found) {
+    const source = jobs.find(({ eventId }) => eventId === match.eventId);
+    assert.equal(match.endpointId, source.endpointId);
+    assert.deepEqual(match.evidence.source, { category: 'WINDOWS_SECURITY', eventType: 'SECURITY_EVENT_OBSERVED',
+      provider: 'windows.eventlog.security', eventId: 4688, eventVersion: source.eventId === jobs[1].eventId ? 0 : 2, recordId });
+  }
+  assert.equal(await db.alert.count(), 0);
+});

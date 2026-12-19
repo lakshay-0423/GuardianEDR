@@ -28,7 +28,9 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
   frontend.use(express.static(path.resolve(__dirname, '../../frontend/dist')));
   frontend.get(['/login', '/events', '/events/files', '/events/network', '/events/security'],
     (_, res) => res.sendFile(path.resolve(__dirname, '../../frontend/dist/index.html')));
-  let app, browser, prisma, ws, server, agent, latestAgentBearer, detectionWorker, processIndicator, fileIndicator, remoteIndicator;
+  let app, browser, prisma, ws, server, agent, latestAgentBearer, detectionWorker, processIndicator, fileIndicator, remoteIndicator, securityIndicator;
+  let securityPair;
+  const fixtureCreator = path.win32.basename(process.execPath);
   let unavailable = false;
   let loseNextBatch = false;
   let lostBatch;
@@ -349,6 +351,24 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
       await prisma.detectionPolicyRule.create({ data: {
         policyRevisionId: policy.id, ruleId: processIndicator.ruleId, ruleVersionId: processIndicator.id,
       } });
+      if (securityFixture) {
+        const { registerSecurityRule } = require('../src/services/securityDetectionRules');
+        securityIndicator = await registerSecurityRule(prisma, {
+          pattern: 'basename', name: 'fixture-native', version: 1, basenames: [`${marker}.exe`],
+        });
+        await prisma.detectionPolicyRule.create({ data: {
+          policyRevisionId: policy.id, ruleId: securityIndicator.ruleId, ruleVersionId: securityIndicator.id,
+        } });
+        securityPair = await registerSecurityRule(prisma, {
+          pattern: 'creator-child', name: 'fixture-native', version: 1, creator: fixtureCreator, child: `${marker}.exe`,
+        });
+        const unrelated = await registerSecurityRule(prisma, {
+          pattern: 'creator-child', name: 'fixture-unrelated', version: 1, creator: `${marker}-unrelated.exe`, child: `${marker}.exe`,
+        });
+        await prisma.detectionPolicyRule.createMany({ data: [securityPair, unrelated].map((item) => ({
+          policyRevisionId: policy.id, ruleId: item.ruleId, ruleVersionId: item.id,
+        })) });
+      }
       const { registerFileRule } = require('../src/services/fileDetectionRules');
       fileIndicator = await registerFileRule(prisma, { pattern: 'rename-pair', name: 'fixture-native', version: 1,
         previousPath: createdPath, path: renamedPath });
@@ -590,6 +610,38 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
       assert.equal(owned.pagination.total, 2);
       assert.deepEqual(owned.events.find(({ producerEventId }) => producerEventId === restored.producerEventId).payload, restored.payload);
       assert.equal((await call(query, { bearer: foreign.bearer })).pagination.total, 0);
+      if (securityIndicator) {
+        for (const row of audit) {
+          assert.equal(row.payload.eventVersion, 2, 'Native creator-child verification requires 4688 version 2');
+          assert.equal(row.payload.parentProcessName, fixtureCreator, 'Native 4688 did not report the expected creator basename');
+          assert.notEqual(row.payload.recordId, null);
+        }
+        const where = { endpointId: endpoint.id, eventId: { in: audit.map(({ id }) => id) } };
+        const matches = await wait('native 4688 detections persisted', async () => {
+          if (await prisma.detectionJob.count({ where: { ...where, status: 'COMPLETED' } }) !== audit.length) return false;
+          const rows = await prisma.detection.findMany({ where });
+          return rows;
+        });
+        assert.equal(matches.length, 4);
+        for (const source of audit) {
+          for (const rule of [securityIndicator, securityPair]) {
+            assert.equal(rule.version, 1);
+            const [match, duplicate] = matches.filter(({ eventId, ruleVersionId }) => eventId === source.id && ruleVersionId === rule.id);
+            assert.ok(match);
+            assert.equal(duplicate, undefined);
+            assert.equal(match.severity, 'LOW');
+            assert.equal(match.confidence, 'LOW');
+            assert.deepEqual(match.evidence.source, { category: 'WINDOWS_SECURITY', eventType: 'SECURITY_EVENT_OBSERVED',
+              provider: 'windows.eventlog.security', eventId: 4688, eventVersion: 2, recordId: source.payload.recordId });
+            assert.equal(match.evidence.conditions.find(({ field }) => field === 'processName').observed, source.payload.processName);
+            if (rule === securityPair) {
+              assert.equal(match.evidence.conditions.find(({ field }) => field === 'parentProcessName').observed, fixtureCreator);
+            }
+          }
+        }
+        assert.equal(await prisma.alert.count(), 0);
+        t.diagnostic('Native 4688 v2 verified both rule versions at LOW severity and LOW confidence: 2 Events, 4 Detections, exact record IDs, unrelated creator excluded, and no replay duplicates.');
+      }
       t.diagnostic('Actual Security event drained after restart and was deduplicated after a lost acknowledgment.');
     }
     if (networkFixture) {

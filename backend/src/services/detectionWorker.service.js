@@ -49,8 +49,14 @@ const evaluateJob = async (db, job) => {
       return { failure: output.explanationCode === 'INVALID_EVENT' ? 'INVALID_EVENT' : 'INVALID_POLICY' };
     }
     if (output.outcome === 'MATCH') {
+      const evidence = event.category === 'WINDOWS_SECURITY' ? {
+        ...output.evidence, source: {
+          category: event.category, eventType: event.eventType, provider: event.source,
+          eventId: event.payload.eventId, eventVersion: event.payload.eventVersion, recordId: event.payload.recordId,
+        },
+      } : output.evidence;
       plan.matches.push({ ruleVersionId: ruleVersion.id, severity: definition.severity, confidence: definition.confidence,
-        evidence: output.evidence, explanationCode: output.explanationCode });
+        evidence, explanationCode: output.explanationCode });
     } else if (output.outcome === 'NO_MATCH') plan.nonmatches++;
     else if (output.outcome === 'INDETERMINATE') plan.indeterminate++;
     await yieldTurn();
