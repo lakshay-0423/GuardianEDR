@@ -12,9 +12,20 @@ test('Chromium verifies login, isolation, notification delivery, logout, switchi
   prismaMigrate('deploy', url);
   const frontend = express();
   frontend.use(express.static(path.resolve(__dirname, '../../frontend/dist')));
-  frontend.get(['/login', '/events'], (req, res) => res.sendFile(path.resolve(__dirname, '../../frontend/dist/index.html')));
-  let backend;
+  frontend.get(['/login', '/events', '/alerts'], (req, res) => res.sendFile(path.resolve(__dirname, '../../frontend/dist/index.html')));
+  let backend, dropAlertAck = false;
   const { server, base } = await loopbackServer((req, res) => {
+    if (dropAlertAck && req.url === '/api/agent/events/batch') {
+      const end = res.end;
+      res.end = function (body, ...args) {
+        if (res.statusCode === 200 && JSON.parse(body).data.results.every(({ status }) => status === 'accepted')) {
+          dropAlertAck = false;
+          req.socket.destroy();
+          return this;
+        }
+        return end.call(this, body, ...args);
+      };
+    }
     (req.url.startsWith('/api/') ? backend : frontend)(req, res);
   });
   let manager, browser, prisma;
@@ -25,7 +36,8 @@ test('Chromium verifies login, isolation, notification delivery, logout, switchi
       await prisma?.$disconnect();
     }
   });
-  configureFixture(url, { WS_ALLOWED_ORIGINS: base, ENDPOINT_STATUS_CHECK_INTERVAL_SECONDS: '1' });
+  configureFixture(url, { WS_ALLOWED_ORIGINS: base, ENDPOINT_STATUS_CHECK_INTERVAL_SECONDS: '1',
+    DETECTION_SCHEDULING_ENABLED: 'true' });
   backend = require('../src/app');
   prisma = require('../src/config/prisma');
   manager = require('../src/websocket').initializeWebSocketServer(server);
@@ -60,9 +72,16 @@ test('Chromium verifies login, isolation, notification delivery, logout, switchi
     const ctx = await browser.newContext();
     await ctx.addInitScript(() => {
       window.fixtureSockets = [];
+      window.fixtureAlertHints = 0;
       const Native = window.WebSocket;
       window.WebSocket = class extends Native {
-        constructor(...args) { super(...args); window.fixtureSockets.push(this); }
+        constructor(...args) {
+          super(...args);
+          window.fixtureSockets.push(this);
+          this.addEventListener('message', ({ data }) => {
+            if (typeof data === 'string' && JSON.parse(data).type === 'alert.created') window.fixtureAlertHints++;
+          });
+        }
       };
     });
     const page = await ctx.newPage();
@@ -148,12 +167,123 @@ test('Chromium verifies login, isolation, notification delivery, logout, switchi
   await verifyInventory(pa, 'fixture-missed-a', 'fixture-host-b', 3);
   const socketPaths = await pa.evaluate(() => window.fixtureSockets.map(({ url }) => new URL(url).pathname + new URL(url).search));
   assert.ok(socketPaths.length >= 2 && socketPaths.every((value) => value === '/ws'));
+  await pa.unroute('**/api/websocket/ticket');
+  for (const page of [pa, pb]) {
+    await page.getByRole('link', { name: 'Alerts', exact: true }).click();
+    await page.getByText('No alerts found.', { exact: true }).waitFor();
+    await page.getByText('Realtime connected', { exact: true }).waitFor();
+  }
+  const rules = require('./detectionEvaluator.fixture');
+  const { registerBuiltInRule } = require('../src/services/builtInRuleRegistry');
+  const { evaluateJob } = require('../src/services/detectionWorker.service');
+  const { materializeAlerts } = require('../src/services/alert.service');
+  const queue = require('../src/services/detectionQueue.service');
+  const wires = Object.values(require('./fixtures/telemetry-v1.json')).map((wire) => ({ ...wire, eventId: randomUUID() }));
+  const policy = await prisma.detectionPolicyRevision.create({ data: { revision: 1 } });
+  for (const wire of wires) {
+    const rule = await registerBuiltInRule(prisma, { ...rules.ruleFor(wire), key: 'builtin.alert-fixture.' + wire.category.toLowerCase().replaceAll('_', '-'),
+      title: 'Browser alert ' + wire.category, severity: 'LOW' });
+    await prisma.detectionPolicyRule.create({ data: { policyRevisionId: policy.id, ruleId: rule.ruleId, ruleVersionId: rule.id, createAlert: true } });
+  }
+  const silent = await registerBuiltInRule(prisma, { ...rules.ruleFor(wires[0]), key: 'builtin.alert-fixture.silent', title: 'Silent matching rule' });
+  await prisma.detectionPolicyRule.create({ data: { policyRevisionId: policy.id, ruleId: silent.ruleId, ruleVersionId: silent.id } });
+  await prisma.detectionPolicyRevision.update({ where: { id: policy.id }, data: { sealedAt: new Date() } });
+  await prisma.detectionPolicyActivation.create({ data: { key: 'global', policyRevisionId: policy.id } });
+  const ingest = () => fetch(base + '/api/agent/events/batch', {
+    method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${ea.agentToken}` },
+    body: JSON.stringify({ events: wires }),
+  });
+  dropAlertAck = true;
+  await assert.rejects(ingest(), /fetch failed/);
+  assert.equal(dropAlertAck, false);
+  const jobs = await queue.claim(prisma, 8, 30000);
+  assert.equal(jobs.length, 4);
+  const plans = await Promise.all(jobs.map((job) => evaluateJob(prisma, job)));
+  await prisma.$executeRaw`CREATE FUNCTION fixture_alert_failure() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN RAISE EXCEPTION 'Synthetic alert rollback'; END $$`;
+  await prisma.$executeRaw`CREATE TRIGGER fixture_alert_failure BEFORE INSERT ON "Alert"
+    FOR EACH ROW EXECUTE FUNCTION fixture_alert_failure()`;
+  try {
+    await assert.rejects(queue.complete(prisma, jobs[0], plans[0]), /Synthetic alert rollback/);
+    assert.equal(await prisma.detection.count(), 0);
+    assert.equal(await prisma.alert.count(), 0);
+    assert.equal((await prisma.detectionJob.findUniqueOrThrow({ where: { id: jobs[0].id } })).status, 'PROCESSING');
+  } finally {
+    await prisma.$executeRaw`DROP TRIGGER fixture_alert_failure ON "Alert"`;
+    await prisma.$executeRaw`DROP FUNCTION fixture_alert_failure()`;
+  }
+  const at = performance.now();
+  const competing = await Promise.all([queue.complete(prisma, jobs[0], plans[0]), queue.complete(prisma, jobs[0], plans[0])]);
+  assert.deepEqual(competing.sort(), ['COMPLETED', 'STALE']);
+  for (const [index, job] of jobs.entries()) {
+    if (index > 0) assert.equal(await queue.complete(prisma, job, plans[index]), 'COMPLETED');
+  }
+  const materializationMs = Math.round(performance.now() - at);
+  assert.equal(await prisma.detection.count(), 5);
+  assert.equal(await prisma.alert.count(), 4);
+  const repeated = await ingest();
+  assert.ok((await repeated.json()).data.results.every(({ status }) => status === 'duplicate'));
+  assert.equal((await queue.claim(prisma, 8, 30000)).length, 0);
+  assert.equal(await prisma.event.count({ where: { producerEventId: { in: wires.map(({ eventId }) => eventId) } } }), 4);
+  assert.equal(await prisma.detectionJob.count(), 4);
+  const title = 'Browser alert PROCESS';
+  const processAlert = await prisma.alert.findFirstOrThrow({ where: { title } });
+  await pa.getByRole('row', { name: /Browser alert PROCESS/ }).getByText('LOW', { exact: true }).waitFor();
+  await pa.getByRole('row', { name: /Browser alert PROCESS/ }).getByText('OPEN', { exact: true }).waitFor();
+  await pa.getByRole('button', { name: title }).click();
+  await pa.getByText('builtin.alert-fixture.process v1', { exact: true }).waitFor();
+  await pa.waitForFunction(() => window.fixtureAlertHints === 4);
+  assert.equal(await pb.evaluate(() => window.fixtureAlertHints), 0);
+  assert.equal(await pb.getByRole('button', { name: title }).count(), 0);
+  const get = (user, route) => fetch(base + route, { headers: { authorization: `Bearer ${user.tokens.accessToken}` } });
+  for (const item of await prisma.alert.findMany()) {
+    const { data } = await (await get(a, `/api/alerts/${item.id}`)).json();
+    const wire = wires.find(({ eventId }) => eventId === data.sourceEvent.producerEventId);
+    assert.ok(wire);
+    assert.equal(data.endpoint.id, ea.endpointId);
+    assert.equal(data.sourceEvent.category, wire.category);
+    assert.equal(data.detection.policyRule.ruleVersion.version, 1);
+    assert.equal(await (await get(b, `/api/alerts/${item.id}`)).status, 404);
+  }
+  assert.equal((await get(b, `/api/alerts/${processAlert.id}`)).status, 404);
+  assert.equal((await get(a, '/api/alerts?limit=1&limit=2')).status, 400);
+  const list = await get(a, `/api/alerts?endpointId=${ea.endpointId}&severity=LOW&status=OPEN&limit=1&page=2`);
+  assert.equal(list.headers.get('cache-control'), 'no-store');
+  const { data: listed } = await list.json();
+  assert.equal(listed.pagination.total, 4);
+  assert.equal(listed.alerts.length, 1);
+  const original = await prisma.alert.update({ where: { id: processAlert.id }, data: { status: 'RESOLVED' } });
+  const index = jobs.findIndex(({ eventId }) => eventId === processAlert.sourceEventId);
+  const attempts = await Promise.all(Array.from({ length: 3 }, () => prisma.$transaction((tx) => materializeAlerts(tx, jobs[index], plans[index].matches))));
+  assert.ok(attempts.every((created) => created.length === 0));
+  assert.deepEqual(await prisma.alert.findUnique({ where: { id: original.id } }), original);
+  assert.equal(await prisma.alert.count(), 4);
+  const [connections] = await prisma.$queryRaw`SELECT count(*)::int AS count FROM pg_stat_activity WHERE datname = current_database()`;
+  assert.equal(await prisma.detectionJob.count({ where: { status: 'COMPLETED' } }), 4);
+  t.diagnostic(`Four-family Alert fixture completed 4 jobs and created 4 alerts in ${materializationMs} ms, prevented 3 materialization retries, and used ${connections.count} sampled database connections. Pending jobs: 0. Owner hints: 4. Foreign hints: 0.`);
   await pa.getByRole('button', { name: 'Sign out' }).click();
   await pa.getByRole('button', { name: 'Sign in' }).waitFor();
   await pa.waitForFunction(() => window.fixtureSockets.every(({ readyState }) => readyState === WebSocket.CLOSED));
   assert.equal(await pa.getByText('fixture-host-a', { exact: true }).count(), 0);
+  await pb.getByRole('link', { name: /Overview/ }).click();
+  await pb.getByText('Realtime connected', { exact: true }).waitFor();
   await enroll(b, 'fixture-after-logout-b');
   await verifyInventory(pb, 'fixture-after-logout-b', 'fixture-host-a', 4);
   await login(pa, b);
   await verifyInventory(pa, 'fixture-host-b', 'fixture-host-a', 4);
+  await pa.getByRole('link', { name: 'Alerts', exact: true }).click();
+  await pa.getByText('No alerts found.', { exact: true }).waitFor();
+  assert.equal(await pa.getByRole('button', { name: title }).count(), 0);
+  const ownerless = await prisma.endpoint.create({ data: {
+    agentId: randomUUID(), deviceUuid: randomUUID(), hostname: 'legacy-alert-fixture',
+    osName: 'Fixture', architecture: 'X64', username: 'fixture', agentVersion: '1',
+  } });
+  const { createAlert } = require('../src/services/alert.service');
+  const legacy = await createAlert({ endpointId: ownerless.id, title: 'Ownerless fixture', type: 'fixture', severity: 'LOW' });
+  assert.equal((await get(a, `/api/alerts/${legacy.id}`)).status, 404);
+  assert.equal((await get(b, `/api/alerts/${legacy.id}`)).status, 404);
+  await createAlert({ endpointId: eb.endpointId, title: 'Historical fixture alert', type: 'fixture', severity: 'MEDIUM' });
+  await pa.getByRole('button', { name: 'Historical fixture alert' }).click();
+  await pa.getByRole('region', { name: 'Alert details' }).getByText('Historical fixture alert', { exact: true }).waitFor();
+  assert.equal(await pa.getByText('Ownerless fixture', { exact: true }).count(), 0);
 });

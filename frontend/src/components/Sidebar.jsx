@@ -29,6 +29,10 @@ const Sidebar = () => {
         className={`sidebar__link ${currentPath === '/events/security' ? 'active' : ''}`}>
         Security events
       </a>
+      <a href="/alerts" aria-current={currentPath === '/alerts' ? 'page' : undefined}
+        className={`sidebar__link ${currentPath === '/alerts' ? 'active' : ''}`}>
+        Alerts
+      </a>
     </nav>
 
   </aside>

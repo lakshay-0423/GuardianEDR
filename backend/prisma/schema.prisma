@@ -238,6 +238,7 @@ model DetectionPolicyActivation {
 }
 
 model DetectionPolicyRule {
+  createAlert      Boolean @default(false)
   policyRevisionId String @db.Uuid
   ruleId           String @db.Uuid
   ruleVersionId    String @db.Uuid

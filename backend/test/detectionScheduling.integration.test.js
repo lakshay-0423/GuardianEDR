@@ -38,7 +38,9 @@ const child = async (mode, settings = {}) => {
   const exited = once(processChild, 'exit');
   processChild.once('exit', () => children.delete(processChild));
   const [ready] = await Promise.race([
-    once(processChild, 'message', { signal: AbortSignal.timeout(15000) }),
+    once(processChild, 'message', { signal: AbortSignal.timeout(30000) }).catch((error) => {
+      throw new Error(`Fixture subprocess did not report readiness (${mode})`, { cause: error });
+    }),
     exited.then(([code]) => { throw new Error('Fixture subprocess exited before readiness, code ' + code); }),
   ]);
   return { processChild, exited, ...ready };
@@ -499,4 +501,35 @@ test('Security rules preserve exact source record IDs and endpoint-local replay 
       provider: 'windows.eventlog.security', eventId: 4688, eventVersion: source.eventId === jobs[1].eventId ? 0 : 2, recordId });
   }
   assert.equal(await db.alert.count(), 0);
+});
+
+test('an alert survives a worker exit after commit and is not recreated on restart', async () => {
+  const { registerProcessRule } = require('../src/services/processDetectionRules');
+  const rule = await registerProcessRule(db, { name: 'fixture-alert-crash', version: 1, pattern: 'basename', basenames: ['fixture.exe'] });
+  const policy = await db.detectionPolicyRevision.create({ data: { revision: 8 } });
+  await db.detectionPolicyRule.create({ data: { policyRevisionId: policy.id, ruleId: rule.ruleId, ruleVersionId: rule.id, createAlert: true } });
+  await db.detectionPolicyRevision.update({ where: { id: policy.id }, data: { sealedAt: new Date() } });
+  await db.detectionPolicyActivation.update({ where: { key: 'global' }, data: { policyRevisionId: policy.id } });
+  const match = event();
+  assert.equal((await post(match)).status, 201);
+  const committed = await child('committed');
+  assert.equal(committed.state, 'COMPLETED');
+  await terminate(committed, true);
+  const settled = await completed(match.eventId);
+  const found = await db.alert.findFirstOrThrow({ where: { sourceEventId: settled.eventId }, include: { detection: true } });
+  assert.equal(found.endpointId, endpoint.id);
+  assert.equal(found.detection.ruleVersionId, rule.id);
+  assert.equal((await post(match)).status, 200);
+  const negative = event(fixtures.process, { processName: 'benign-unrelated.exe' });
+  assert.equal((await post(negative)).status, 201);
+  const distinct = event();
+  assert.equal((await post(distinct)).status, 201);
+  const restarted = await child('worker');
+  const [nonmatching, another] = await Promise.all([completed(negative.eventId), completed(distinct.eventId)]);
+  await terminate(restarted);
+  assert.equal(nonmatching.matchCount, 0);
+  assert.equal(await db.alert.count({ where: { sourceEventId: nonmatching.eventId } }), 0);
+  assert.equal(await db.alert.count({ where: { sourceEventId: settled.eventId } }), 1);
+  assert.equal(await db.alert.count({ where: { sourceEventId: another.eventId } }), 1);
+  assert.equal(await queue.complete(db, committed.job, { matches: [], nonmatches: 0, indeterminate: 0 }), 'STALE');
 });

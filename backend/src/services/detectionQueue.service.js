@@ -1,4 +1,5 @@
 const { Prisma } = require('@prisma/client');
+const { materializeAlerts, notifyAlerts } = require('./alert.service');
 
 const fence = ({ id, leaseToken }) => Prisma.sql`
   id = ${id}::uuid AND status = 'PROCESSING' AND "leaseToken" = ${leaseToken}::uuid
@@ -54,15 +55,17 @@ class ExpiredFinalization extends Error {}
 
 const complete = async (db, job, plan) => {
   try {
-    return await db.$transaction(async (tx) => {
+    const alerts = await db.$transaction(async (tx) => {
       const [locked] = await tx.$queryRaw`
         SELECT "eventId", "endpointId", "policyRevisionId" FROM "DetectionJob" WHERE ${fence(job)} FOR UPDATE
       `;
-      if (!locked) return 'STALE';
+      if (!locked) return null;
+      let created = [];
       if (plan.matches.length) {
         await tx.detection.createMany({ data: plan.matches.map((match) => ({
           ...match, ...locked,
         })), skipDuplicates: true });
+        created = await materializeAlerts(tx, locked, plan.matches);
       }
       const count = await tx.$executeRaw`
         UPDATE "DetectionJob"
@@ -73,8 +76,11 @@ const complete = async (db, job, plan) => {
         WHERE ${fence(job)}
       `;
       if (!count) throw new ExpiredFinalization();
-      return 'COMPLETED';
+      return created;
     });
+    if (!alerts) return 'STALE';
+    notifyAlerts(alerts);
+    return 'COMPLETED';
   } catch (error) {
     if (error instanceof ExpiredFinalization) return 'STALE';
     throw error;
