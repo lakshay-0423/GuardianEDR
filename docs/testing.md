@@ -41,10 +41,10 @@ Run from the repository root with `node scripts/verify.cjs <mode>`.
 | `build` | Backend syntax and Prisma, followed by frontend lint and build. |
 | `agent` | Windows and .NET 8. Restores, builds and runs the DPAPI harness. |
 | `integration` | Control database. Builds Prisma and runs enrollment, REST and WebSocket suites. |
-| `migrations` | Control database. Runs the enrollment and WebSocket suites, including both historical upgrades. |
+| `migrations` | Control database. Runs enrollment, WebSocket and Detection suites, including historical upgrades. |
 | `browser` | Control database and Chromium. Builds and runs both real applications for browser verification. |
 | `server` | Control database. Backend build, unit and integration suites. |
-| `all` | Windows, .NET 8, control database and Chromium. Runs every required verification category and fails when any required step fails. |
+| `all` | Windows, .NET 8, control database and Chromium. Runs the ordinary Windows regression, disposable PostgreSQL and Chromium suites. |
 
 Install Chromium from `frontend/` with `npx --no-install playwright install chromium` or set `GUARDIAN_CHROMIUM_CHANNEL=chrome` for an installed Chrome. Use `--with-deps` on Linux when installing Chromium into a fresh runner. The browser suite opens ephemeral loopback listeners and isolated contexts. Browser authentication state, video, traces and screenshots are outside default test output.
 
@@ -57,3 +57,14 @@ node --experimental-test-coverage --test-coverage-include=src/** --test test/enr
 This baseline covers imported modules during isolated tests. Integration execution covers more security behavior. Unified frontend and .NET coverage thresholds are deferred. CI uses read-only permissions, pinned action commits, fresh fixtures and bounded job runtimes. Compare CI failures with the same root commands locally. For fixture failures, check the instance, URL, role flags and whether a prior manual database is already populated.
 
 Add tests in the closest applicable layer, run `fast`, then run the affected integration or browser mode. Run `all` before submitting cross-component changes on Windows. Review the diff for test-only configuration and credentials, then inspect CI after pushing.
+## Phase 6 gate
+
+| Command | Coverage |
+|---|---|
+| `node scripts/verify.cjs phase6` | Ordinary Windows build, Prisma and disposable PostgreSQL suites, all checked-in regressions and real Chromium, labeled Detection quality and telemetry contracts. |
+| `node scripts/verify.cjs detection:reliability` | Protected spool recovery, isolated physical PostgreSQL restart, and scheduling and Alert rollback checks. Requires the explicit disposable restart variables from the [performance guide](detection-performance.md). |
+| `node scripts/verify.cjs phase6:native` | Native four-family policy-to-Alert acceptance with real PostgreSQL, Windows agent and Chromium. Set `GUARDIAN_SECURITY_FIXTURE=1` only after confirming effective auditing and channel access. Set `GUARDIAN_SECURITY_AGENT_UAC=1` when the fixture agent needs standard UAC for channel access. |
+| `node scripts/verify.cjs detection:performance` | Bounded HTTP, Windows agent and live Chromium smoke profiles. |
+| `node scripts/verify.cjs detection:soak` | Separate 15-window workload. Repeat when code changes make the latest measured soak inapplicable. |
+
+The native runner never changes Windows audit policy. Any temporary change requires explicit authorization, standard UAC, and immediate verification of restoration. Run Debug agent builds and native processes sequentially on Windows so the executable is available to the build.

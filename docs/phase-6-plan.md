@@ -19,7 +19,7 @@ Prompt 31 establishes the [architecture and repository audit](detection-engine-a
 | 44 | Reliability and performance testing | 34, 39–43. Test crashes, lease expiry, retry exhaustion, multi-worker contention, storage pressure, and measured effects on ingestion and heartbeats. Exercise bounded replay and operational recovery. |
 | 45 | Final acceptance | 32–44. Run general, contract, database, browser, and applicable native regressions. Reconcile detections and alerts, document supported capacity and known limits, and close or explicitly defer open risks. |
 
-The Prompt 32 handoff is to implement and test the schema and migration design. Keep existing alert rows and source history intact until reviewed migration checks establish the treatment of any mismatches. Keep correlation and alert lifecycle expansion for Phase 7, endpoint response for Phase 8, and AI-assisted investigation for Phase 9.
+The [Phase 6 acceptance record](phase-6-completion.md) tracks the delivered milestones and [Phase 7 plan](phase-7-plan.md) contains the planning handoff. Keep existing alert rows and source history intact until reviewed migration checks establish the treatment of any mismatches. Keep correlation and alert lifecycle expansion for Phase 7, endpoint response for Phase 8, and AI-assisted investigation for Phase 9.
 
 ## Prompt 31 baseline verification
 

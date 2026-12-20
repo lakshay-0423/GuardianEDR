@@ -42,6 +42,11 @@ before(async () => {
   prismaMigrate('deploy', freshUrl);
   assert.match(prismaMigrate('status', freshUrl), /up to date/i);
   db = new PrismaClient({ datasourceUrl: freshUrl });
+  const freshCounts = await Promise.all([
+    db.detectionRule.count(), db.detectionPolicyRevision.count(), db.detectionPolicyActivation.count(),
+    db.ownerDetectionActivation.count(), db.detectionJob.count(), db.detection.count(), db.alert.count(),
+  ]);
+  assert.deepEqual(freshCounts, [0, 0, 0, 0, 0, 0, 0], 'Fresh migrations leave detection and Alerts unconfigured');
   upgrade = new PrismaClient({ datasourceUrl: upgradeUrl });
   inconsistent = new PrismaClient({ datasourceUrl: inconsistentUrl });
   left = await endpoint(db, (await owner(db)).id);

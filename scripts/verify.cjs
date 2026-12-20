@@ -159,6 +159,22 @@ const modes = {
     await integration([collectors]);
   },
   server: async () => { buildBackend(); unit(); await integration([enrollment, rest, socket, detection, detectionScheduling]); },
+  'phase6:native': async () => {
+    if (!windows || process.env.GUARDIAN_SECURITY_FIXTURE !== '1') {
+      throw new Error('Phase 6 native acceptance requires the explicitly authorized Windows Security fixture');
+    }
+    buildBackend(); buildFrontend(); buildAgent();
+    process.env.GUARDIAN_NETWORK_FIXTURE = '1';
+    process.env.GUARDIAN_DETECTION_NATIVE_FIXTURE = '1';
+    process.env.GUARDIAN_PHASE6_ACCEPTANCE = '1';
+    await integration([collectors]);
+  },
+  phase6: async () => {
+    await modes.all();
+    await modes['detection:quality']();
+    await modes['telemetry:contracts']();
+    console.log('Phase 6 ordinary checks passed. Run the separate native and performance acceptance commands.');
+  },
   all: async () => {
     if (!windows) throw new Error('The general regression suite requires Windows. Use server, frontend and browser separately on Linux.');
     buildBackend(); unit(); frontendTests(); buildFrontend(); agent();

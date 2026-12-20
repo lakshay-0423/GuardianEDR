@@ -67,3 +67,7 @@ Open **Network events** to inspect TCP and UDP observations by endpoint, transpo
 ## Detection investigation
 
 See the [dashboard API and behavior](docs/detection-dashboard.md) and [analyst workflow](docs/detection-investigation-workflow.md).
+
+## Development roadmap
+
+The [Phase 6 acceptance record](docs/phase-6-completion.md) covers deterministic detection, generated Alerts and investigation verification. The [Phase 7 plan](docs/phase-7-plan.md) covers lifecycle, correlation and case planning. Phase 8 covers response and Phase 9 covers AI investigation.

@@ -20,16 +20,18 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
   assert.ok((await stat(exe)).isFile());
   const [url] = await openFixtures(['GUARDIAN_CONNECTIVITY_TEST_DATABASE_URL']);
   const detectionFixture = process.env.GUARDIAN_DETECTION_NATIVE_FIXTURE === '1';
+  const acceptance = process.env.GUARDIAN_PHASE6_ACCEPTANCE === '1';
+  if (acceptance) assert.ok(detectionFixture && process.env.GUARDIAN_SECURITY_FIXTURE === '1' && process.env.GUARDIAN_NETWORK_FIXTURE === '1');
   prismaMigrate('deploy', url);
   const storage = await mkdtemp(path.join(tmpdir(), 'guardian-r7-'));
   const agentStorage = path.join(storage, 'agent-state');
   const credentialFile = path.join(agentStorage, 'agent-credentials.dat');
   const frontend = express();
   frontend.use(express.static(path.resolve(__dirname, '../../frontend/dist')));
-  frontend.get(['/login', '/events', '/events/files', '/events/network', '/events/security', '/detections/:id', '/investigation/events/:id'],
+  frontend.get(['/login', '/events', '/events/files', '/events/network', '/events/security', '/detections/:id', '/alerts', '/alerts/:id', '/investigation/events/:id'],
     (_, res) => res.sendFile(path.resolve(__dirname, '../../frontend/dist/index.html')));
   let app, browser, prisma, ws, server, agent, latestAgentBearer, detectionWorker, processIndicator, fileIndicator, remoteIndicator, securityIndicator;
-  let securityPair;
+  let securityPair, policyRevisionId;
   const fixtureCreator = path.win32.basename(process.execPath);
   let unavailable = false;
   let loseNextBatch = false;
@@ -114,6 +116,12 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
     });
     assert.equal(response.status, status, route);
     return (await response.json()).data;
+  };
+  // Keep direct browser pagination rows out of native Event reconciliation.
+  const browserOnlyIds = [];
+  const insertBrowserEvents = async (data) => {
+    const rows = await prisma.event.createManyAndReturn({ data, select: { id: true } });
+    browserOnlyIds.push(...rows.map(({ id }) => id));
   };
   const wait = async (label, predicate, timeout = 40000) => {
     const start = Date.now();
@@ -344,48 +352,74 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
     if (detectionFixture) {
       const { startDetectionWorker } = require('../src/services/detectionWorker.service');
       const { registerProcessRule } = require('../src/services/processDetectionRules');
-      const policy = await prisma.detectionPolicyRevision.create({ data: { revision: 1 } });
-      processIndicator = await registerProcessRule(prisma, {
-        pattern: 'basename', name: `fixture-native-${marker}`, version: 1, basenames: [marker, `${marker}.exe`],
-      });
-      await prisma.detectionPolicyRule.create({ data: {
-        policyRevisionId: policy.id, ruleId: processIndicator.ruleId, ruleVersionId: processIndicator.id,
-      } });
-      if (securityFixture) {
-        const { registerSecurityRule } = require('../src/services/securityDetectionRules');
-        securityIndicator = await registerSecurityRule(prisma, {
-          pattern: 'basename', name: 'fixture-native', version: 2, basenames: [`${marker}.exe`],
-        });
+      const { registerFileRule } = require('../src/services/fileDetectionRules');
+      const { registerNetworkRule } = require('../src/services/networkDetectionRules');
+      const { registerSecurityRule } = require('../src/services/securityDetectionRules');
+      const legacyPolicy = acceptance ? null : await prisma.detectionPolicyRevision.create({ data: { revision: 1 } });
+      const membership = [];
+      const configure = async (category, register, config) => {
+        const { name, version, pattern, ...indicators } = config;
+        if (acceptance) {
+          const { versions: [rule] } = await call('/api/detection/rules', {
+            bearer: owner.bearer, status: 201,
+            body: { label: name, template: category + ':' + pattern, indicators },
+          });
+          membership.push({ ruleVersionId: rule.id, enabled: true, createAlert: true });
+          return rule;
+        }
+        const rule = await register(prisma, config);
         await prisma.detectionPolicyRule.create({ data: {
-          policyRevisionId: policy.id, ruleId: securityIndicator.ruleId, ruleVersionId: securityIndicator.id,
+          policyRevisionId: legacyPolicy.id, ruleId: rule.ruleId, ruleVersionId: rule.id,
         } });
-        securityPair = await registerSecurityRule(prisma, {
-          pattern: 'creator-child', name: 'fixture-native', version: 2, creator: fixtureCreator, child: `${marker}.exe`,
+        return rule;
+      };
+      processIndicator = await configure('PROCESS', registerProcessRule, {
+        pattern: 'basename', name: 'fixture-native-process', version: 1, basenames: [marker, `${marker}.exe`],
+      });
+      if (securityFixture) {
+        securityIndicator = await configure('WINDOWS_SECURITY', registerSecurityRule, {
+          pattern: 'basename', name: 'fixture-native-security', version: 2, basenames: [`${marker}.exe`],
         });
-        const unrelated = await registerSecurityRule(prisma, {
+        securityPair = await configure('WINDOWS_SECURITY', registerSecurityRule, {
+          pattern: 'creator-child', name: 'fixture-native-creator', version: 2, creator: fixtureCreator, child: `${marker}.exe`,
+        });
+        await configure('WINDOWS_SECURITY', registerSecurityRule, {
           pattern: 'creator-child', name: 'fixture-unrelated', version: 2, creator: `${marker}-unrelated.exe`, child: `${marker}.exe`,
         });
-        await prisma.detectionPolicyRule.createMany({ data: [securityPair, unrelated].map((item) => ({
-          policyRevisionId: policy.id, ruleId: item.ruleId, ruleVersionId: item.id,
-        })) });
       }
-      const { registerFileRule } = require('../src/services/fileDetectionRules');
-      fileIndicator = await registerFileRule(prisma, { pattern: 'rename-pair', name: 'fixture-native', version: 1,
+      fileIndicator = await configure('FILE', registerFileRule, { pattern: 'rename-pair', name: 'fixture-native-file', version: 1,
         previousPath: createdPath, path: renamedPath });
-      await prisma.detectionPolicyRule.create({ data: {
-        policyRevisionId: policy.id, ruleId: fileIndicator.ruleId, ruleVersionId: fileIndicator.id,
-      } });
-      const { registerNetworkRule } = require('../src/services/networkDetectionRules');
       const provenance = 'Disposable native loopback fixture';
       for (const [name, pattern, address] of [
         ['fixture-ipv4', 'listener', '127.0.0.1'], ['fixture-ipv6', 'listener', '::1'], ['fixture-remote', 'remote-ip', '127.0.0.1'],
       ]) {
-        const version = await registerNetworkRule(prisma, { name, pattern, address, provenance, version: 1 });
+        const version = await configure('NETWORK', registerNetworkRule, { name, pattern, address, provenance, version: 1 });
         if (pattern === 'remote-ip') remoteIndicator = version;
-        await prisma.detectionPolicyRule.create({ data: { policyRevisionId: policy.id, ruleId: version.ruleId, ruleVersionId: version.id } });
       }
-      await prisma.detectionPolicyRevision.update({ where: { id: policy.id }, data: { sealedAt: new Date() } });
-      await prisma.detectionPolicyActivation.create({ data: { key: 'global', policyRevisionId: policy.id } });
+      if (acceptance) {
+        const seed = require('./fixtures/telemetry-v1.json').process;
+        const body = { ruleVersionId: processIndicator.id, event: { ...seed, payload: { ...seed.payload, processName: marker } } };
+        assert.equal((await call('/api/detection/preview', { bearer: owner.bearer, body })).outcome, 'MATCH');
+        await call('/api/detection/preview', { bearer: foreign.bearer, body, status: 404 });
+        assert.equal(await prisma.detection.count(), 0);
+        assert.equal(await prisma.alert.count(), 0);
+        const activation = { expectedRevisionId: null, requestId: randomUUID(), enabled: true, rules: membership };
+        await call('/api/detection/policy', { bearer: foreign.bearer, body: activation, status: 404 });
+        policyRevisionId = (await call('/api/detection/policy', { bearer: owner.bearer, body: activation })).id;
+        const { versions: [other] } = await call('/api/detection/rules', {
+          bearer: foreign.bearer, status: 201, body: { label: 'Independent fixture rule', template: 'PROCESS:basename',
+            indicators: { basenames: ['unrelated-fixture.exe'] } },
+        });
+        await call('/api/detection/policy', { bearer: foreign.bearer, body: { ...activation, requestId: randomUUID(),
+          rules: [{ ruleVersionId: other.id, enabled: true, createAlert: false }] } });
+        assert.equal(await prisma.detectionPolicyActivation.count(), 0);
+        await owner.page.goto(base + '/alerts');
+        await owner.page.getByText('Realtime connected', { exact: true }).waitFor();
+      } else {
+        policyRevisionId = legacyPolicy.id;
+        await prisma.detectionPolicyRevision.update({ where: { id: policyRevisionId }, data: { sealedAt: new Date() } });
+        await prisma.detectionPolicyActivation.create({ data: { key: 'global', policyRevisionId } });
+      }
       detectionWorker = startDetectionWorker({ db: prisma, logger: require('../src/config/logger'),
         config: { enabled: true, pollMs: 100, concurrency: 2, batch: 4, leaseMs: 30000, backoffBaseMs: 100, backoffMaxMs: 1000 } });
     }
@@ -594,8 +628,8 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
       assert.deepEqual(fileMatch.evidence.conditions.map(({ observed }) => observed), [createdPath, renamedPath, '.txt']);
       assert.equal(await prisma.detection.count({ where: { eventId: { in: files.filter((row) => row.id !== renameEvent.id).map(({ id }) => id) } } }), 0);
       t.diagnostic('Native FileSystemWatcher rename matched once after replay. Creation, modification and deletion did not match.');
-      assert.equal(await prisma.alert.count(), 0);
-      t.diagnostic(`Native process indicator matched 2 distinct process starts via ${[...new Set(processStarts.map(({ source }) => source))].join(', ')}. ${eventIds.length} jobs completed, ${matched.length} detections and zero alerts.`);
+      if (!acceptance) assert.equal(await prisma.alert.count(), 0);
+      t.diagnostic(`Native process indicator matched 2 distinct process starts via ${[...new Set(processStarts.map(({ source }) => source))].join(', ')}. ${eventIds.length} jobs completed, ${matched.length} detections.`);
     }
     if (securityFixture) {
       const audit = recovered.filter(({ category }) => category === 'WINDOWS_SECURITY');
@@ -643,7 +677,7 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
             }
           }
         }
-        assert.equal(await prisma.alert.count(), 0);
+        if (!acceptance) assert.equal(await prisma.alert.count(), 0);
         t.diagnostic('Native 4688 v2 verified both rule versions at LOW severity and LOW confidence: 2 Events, 4 Detections, exact record IDs, unrelated creator excluded, and no replay duplicates.');
       }
       t.diagnostic('Actual Security event drained after restart and was deduplicated after a lost acknowledgment.');
@@ -745,11 +779,11 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
     await owner.page.getByLabel(/^From /).fill('');
     await owner.page.getByText(`${files.length} events`, { exact: true }).waitFor();
     const markup = '<em data-file-fixture>fixture</em>';
-    await prisma.event.createMany({ data: Array.from({ length: 25 }, () => ({
+    await insertBrowserEvents(Array.from({ length: 25 }, () => ({
       endpointId: endpoint.id, category: 'FILE', schemaVersion: 1, producerEventId: randomUUID(),
       eventType: 'FILE_CREATED', source: 'windows.filesystemwatcher',
       payload: { path: `C:/fixture/${markup}`, fileName: markup, extension: '', fileSizeBytes: 0, previousPath: null },
-    })) });
+    })));
     await owner.page.getByRole('button', { name: 'Refresh' }).click();
     await owner.page.getByText(`${files.length + 25} events`, { exact: true }).waitFor();
     await table.getByText(markup, { exact: true }).first().waitFor();
@@ -788,11 +822,11 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
       await page.getByRole('alert').getByText(/Unable to load event logs/).waitFor();
       await page.getByRole('button', { name: 'Try again' }).click();
       await page.getByText('2 events', { exact: true }).waitFor();
-      await prisma.event.createMany({ data: Array.from({ length: 24 }, () => ({
+      await insertBrowserEvents(Array.from({ length: 24 }, () => ({
         endpointId: endpoint.id, category: 'NETWORK', schemaVersion: 1, producerEventId: randomUUID(),
         eventType: 'NETWORK_CONNECTION_OBSERVED', source: 'windows.network',
         payload: { ...require('./fixtures/telemetry-v1.json').network.payload, localPort: 0, processId: null },
-      })) });
+      })));
       await page.getByRole('button', { name: 'Refresh' }).click();
       await page.getByText('26 events', { exact: true }).waitFor();
       await page.getByRole('button', { name: 'Next' }).click();
@@ -845,12 +879,12 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
       await page.getByRole('button', { name: 'Refresh' }).click();
       await page.getByRole('alert').getByText(/Unable to load event logs/).waitFor();
       const inertName = '<fixture data-security-fixture>';
-      await prisma.event.createMany({ data: Array.from({ length: 24 }, () => ({
+      await insertBrowserEvents(Array.from({ length: 24 }, () => ({
         endpointId: endpoint.id, category: audit.category, schemaVersion: 1, producerEventId: randomUUID(),
         eventType: audit.eventType, source: audit.source,
         payload: { ...audit.payload, eventVersion: 0, processName: inertName, parentProcessId: null,
           parentProcessName: null, recordId: '18446744073709551615' },
-      })) });
+      })));
       await page.getByRole('button', { name: 'Try again' }).click();
       await page.getByText('26 events', { exact: true }).waitFor();
       const nextStarted = performance.now();
@@ -908,7 +942,7 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
       await wait('network rule jobs completed', async () => await prisma.detectionJob.count({ where }) === 2);
       const detection = await prisma.detection.findUniqueOrThrow({ where: {
         eventId_ruleVersionId_policyRevisionId: { eventId: tcp.id, ruleVersionId: remoteIndicator.id,
-          policyRevisionId: (await prisma.detectionPolicyActivation.findUniqueOrThrow({ where: { key: 'global' } })).policyRevisionId },
+          policyRevisionId },
       } });
       assert.equal(detection.endpointId, endpoint.id);
       assert.equal(detection.evidence.conditions.find(({ field }) => field === 'remoteAddress').observed, '127.0.0.1');
@@ -923,7 +957,42 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
         assert.equal(evaluateRule(udp, buildNetworkRule({ ...config, processName: 'unrelated-fixture.exe' })).outcome, 'NO_MATCH');
         t.diagnostic('Native UDP process binding matched its v2 indicator and rejected an unrelated name.');
       } else t.diagnostic('Native UDP process name was unavailable for a positive process-binding check.');
-      assert.equal(await prisma.alert.count(), 0);
+      if (acceptance) {
+        const events = await prisma.event.findMany({
+          where: { endpointId: endpoint.id, id: { notIn: browserOnlyIds } }, select: { id: true },
+        });
+        const filter = { endpointId: endpoint.id };
+        await wait('native jobs fully reconciled', async () =>
+          await prisma.detectionJob.count({ where: { ...filter, status: 'COMPLETED' } }) === events.length);
+        const jobs = await prisma.detectionJob.findMany({ where: filter });
+        assert.deepEqual(jobs.map(({ eventId }) => eventId).sort(), events.map(({ id }) => id).sort());
+        assert.equal(jobs.length, events.length);
+        assert.ok(jobs.every((job) => job.status === 'COMPLETED' && job.policyRevisionId === policyRevisionId));
+        const findings = await prisma.detection.findMany({ where: { endpointId: endpoint.id }, include: { alerts: true } });
+        assert.equal(findings.length, jobs.reduce((sum, job) => sum + job.matchCount, 0));
+        assert.ok(findings.every((match) => match.alerts.length === 1 && match.evidence.evaluation.policyRevisionId === policyRevisionId));
+        const byFamily = {};
+        for (const finding of findings) byFamily[finding.evidence.observation.category] = finding;
+        assert.deepEqual(Object.keys(byFamily).sort(), ['FILE', 'NETWORK', 'PROCESS', 'WINDOWS_SECURITY']);
+        for (const finding of Object.values(byFamily)) {
+          const [alert] = finding.alerts;
+          await call('/api/alerts/' + alert.id, { bearer: foreign.bearer, status: 404 });
+          await call('/api/detections/' + finding.id, { bearer: foreign.bearer, status: 404 });
+          await call('/api/events/' + finding.eventId, { bearer: foreign.bearer, status: 404 });
+          await owner.page.goto(base + '/alerts/' + alert.id);
+          const detail = owner.page.getByRole('region', { name: 'Alert details' });
+          await detail.getByRole('table', { name: 'Condition evidence' }).waitFor();
+          await detail.getByText(finding.ruleVersionId, { exact: true }).waitFor();
+          await detail.getByText(policyRevisionId, { exact: true }).waitFor();
+          await detail.getByRole('link', { name: 'Open source Event' }).click();
+          await owner.page.getByRole('region', { name: 'Source Event' }).getByText(finding.eventId, { exact: true }).waitFor();
+        }
+        const hints = (session) => session.messages.filter((hint) => hint.type === 'alert.created' && hint.endpointId === endpoint.id).length;
+        assert.ok(hints(owner) > 0);
+        assert.equal(hints(foreign), 0);
+        t.diagnostic(JSON.stringify({ phase: 'native-acceptance', persistedEvents: events.length, completedJobs: jobs.length,
+          detections: findings.length, alerts: findings.length, ownerHints: hints(owner), foreignHints: hints(foreign) }));
+      } else assert.equal(await prisma.alert.count(), 0);
       t.diagnostic('Native loopback rule verification covered IPv4 and IPv6 listeners, held TCP remote match, and UDP nonmatch.');
     }
   }

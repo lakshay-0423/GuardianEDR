@@ -36,3 +36,5 @@ The final `node scripts/verify.cjs all` rerun passed 110 checks with exit 0, inc
 | Network polling | Brief connections may be missed, and UDP binding does not provide peer metadata. | High for connection-lifecycle claims. Measure alternate provider coverage when justified. |
 
 Phase 5 development acceptance is complete. Phase 6 can design scoped deterministic rules for observed process activity, file activity, network metadata, and Windows process creation audit records. Detection capabilities that depend on comprehensive process visibility, reliable short-lived process capture, authentication failures, privileged sessions, account management, or wider audit coverage need separate collector validation or new coverage first. Production readiness still requires multi-endpoint capacity, disaster recovery, long-term endurance, tamper resistance, and production authorization and transport validation.
+
+The [Phase 6 acceptance record](phase-6-completion.md#technical-debt-and-verification-boundaries) carries these identifiers forward with their detection and correlation impact.
