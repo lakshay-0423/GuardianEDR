@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState } from 'react';
 import useAuth from './auth/useAuth';
 import LoadingState from './components/LoadingState';
 import DashboardPage from './pages/DashboardPage';
-import AlertsPage from './pages/AlertsPage';
+import InvestigationPage from './pages/InvestigationPage';
 import DetectionRulesPage from './pages/DetectionRulesPage';
 import EventLogsPage from './pages/EventLogsPage';
 import LoginPage from './pages/LoginPage';
@@ -11,6 +11,9 @@ import LoginPage from './pages/LoginPage';
 const eventCategories = new Map([
   ['/events', 'PROCESS'], ['/events/files', 'FILE'], ['/events/network', 'NETWORK'], ['/events/security', 'WINDOWS_SECURITY'],
 ]);
+
+const findingPath = /^\/(alerts|detections)(?:\/([0-9a-f-]{36}))?$/i;
+const contextPath = /^\/investigation\/(events|endpoints)\/([0-9a-f-]{36})$/i;
 
 const App = () => {
   const { isAuthenticated, isReady, user } = useAuth();
@@ -24,8 +27,20 @@ const App = () => {
   useEffect(() => {
     const handlePopState = () => setPath(window.location.pathname);
 
+    const hideCachedPage = (event) => {
+      if (event.persisted) document.documentElement.classList.add('session-frozen');
+    };
+    const restoreCachedPage = (event) => {
+      if (event.persisted) window.location.reload();
+    };
     window.addEventListener('popstate', handlePopState);
-    return () => window.removeEventListener('popstate', handlePopState);
+    window.addEventListener('pagehide', hideCachedPage);
+    window.addEventListener('pageshow', restoreCachedPage);
+    return () => {
+      window.removeEventListener('popstate', handlePopState);
+      window.removeEventListener('pagehide', hideCachedPage);
+      window.removeEventListener('pageshow', restoreCachedPage);
+    };
   }, []);
 
   useEffect(() => {
@@ -37,7 +52,7 @@ const App = () => {
       navigate('/login', true);
     }
 
-    if (isAuthenticated && path !== '/' && path !== '/alerts' && path !== '/detection-rules' && !eventCategories.has(path)) {
+    if (isAuthenticated && path !== '/' && !findingPath.test(path) && !contextPath.test(path) && path !== '/detection-rules' && !eventCategories.has(path)) {
       navigate('/', true);
     }
   }, [isAuthenticated, isReady, navigate, path]);
@@ -53,7 +68,8 @@ const App = () => {
   if (eventCategories.has(path)) {
     return <EventLogsPage key={`${user.id}:${path}`} category={eventCategories.get(path)} />;
   }
-  if (path === '/alerts') return <AlertsPage key={user.id} />;
+  const investigation = path.match(findingPath) ?? path.match(contextPath);
+  if (investigation) return <InvestigationPage key={`${user.id}:${path}`} kind={investigation[1]} id={investigation[2]} />;
   if (path === '/detection-rules') return <DetectionRulesPage key={user.id} />;
   return <DashboardPage key={user.id} />;
 };

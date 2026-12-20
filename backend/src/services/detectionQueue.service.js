@@ -1,3 +1,5 @@
+const { publish } = require('../websocket/publications');
+const logger = require('../config/logger');
 const { Prisma } = require('@prisma/client');
 const { materializeAlerts, notifyAlerts } = require('./alert.service');
 
@@ -55,16 +57,18 @@ class ExpiredFinalization extends Error {}
 
 const complete = async (db, job, plan) => {
   try {
-    const alerts = await db.$transaction(async (tx) => {
+    const committed = await db.$transaction(async (tx) => {
       const [locked] = await tx.$queryRaw`
         SELECT "eventId", "endpointId", "policyRevisionId" FROM "DetectionJob" WHERE ${fence(job)} FOR UPDATE
       `;
       if (!locked) return null;
       let created = [];
+      let newMatches = 0;
       if (plan.matches.length) {
-        await tx.detection.createMany({ data: plan.matches.map((match) => ({
+        const inserted = await tx.detection.createMany({ data: plan.matches.map((match) => ({
           ...match, ...locked,
         })), skipDuplicates: true });
+        newMatches = inserted.count;
         created = await materializeAlerts(tx, locked, plan.matches);
       }
       const count = await tx.$executeRaw`
@@ -76,10 +80,14 @@ const complete = async (db, job, plan) => {
         WHERE ${fence(job)}
       `;
       if (!count) throw new ExpiredFinalization();
-      return created;
+      return { alerts: created, endpointId: locked.endpointId, newMatches };
     });
-    if (!alerts) return 'STALE';
-    notifyAlerts(alerts);
+    if (!committed) return 'STALE';
+    notifyAlerts(committed.alerts);
+    if (committed.newMatches) {
+      try { publish('detection.changed', committed.endpointId); }
+      catch { logger.warn('Detection notification enqueue failed'); }
+    }
     return 'COMPLETED';
   } catch (error) {
     if (error instanceof ExpiredFinalization) return 'STALE';

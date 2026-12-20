@@ -7,12 +7,12 @@ const { chromium } = require('../../frontend/node_modules/playwright');
 const { openFixtures, prismaMigrate } = require('./disposableDatabase');
 const { closeHttp, configureFixture, loopbackServer } = require('./httpFixture');
 
-test('Chromium verifies login, isolation, notification delivery, logout, switching and reconnect', { timeout: 90000 }, async (t) => {
+test('Chromium verifies session isolation, live notifications, and four-family detection investigation', { timeout: 120000 }, async (t) => {
   const [url] = await openFixtures(['GUARDIAN_BROWSER_TEST_DATABASE_URL']);
   prismaMigrate('deploy', url);
   const frontend = express();
   frontend.use(express.static(path.resolve(__dirname, '../../frontend/dist')));
-  frontend.get(['/login', '/events', '/alerts', '/detection-rules'], (req, res) => res.sendFile(path.resolve(__dirname, '../../frontend/dist/index.html')));
+  frontend.get(['/login', '/events', '/alerts', '/detection-rules', '/detections', '/alerts/:id', '/detections/:id', '/investigation/events/:id', '/investigation/endpoints/:id'], (req, res) => res.sendFile(path.resolve(__dirname, '../../frontend/dist/index.html')));
   let backend, dropAlertAck = false;
   const { server, base } = await loopbackServer((req, res) => {
     if (dropAlertAck && req.url === '/api/agent/events/batch') {
@@ -199,6 +199,8 @@ test('Chromium verifies login, isolation, notification delivery, logout, switchi
     method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${ea.agentToken}` },
     body: JSON.stringify({ events: wires }),
   });
+  let alertListRequests = 0;
+  pa.on('request', (request) => { if (new URL(request.url()).pathname === '/api/alerts') alertListRequests++; });
   dropAlertAck = true;
   await assert.rejects(ingest(), /fetch failed/);
   assert.equal(dropAlertAck, false);
@@ -233,8 +235,12 @@ test('Chromium verifies login, isolation, notification delivery, logout, switchi
   assert.equal(await prisma.event.count({ where: { producerEventId: { in: wires.map(({ eventId }) => eventId) } } }), 4);
   assert.equal(await prisma.detectionJob.count(), 4);
   const title = 'Browser alert PROCESS';
+  const beforeBurstResult = performance.now();
+  await pa.getByRole('row', { name: /Browser alert PROCESS/ }).waitFor();
+  assert.ok(alertListRequests >= 1 && alertListRequests <= 3, `Alert burst requested ${alertListRequests} lists`);
+  t.diagnostic(`Four-Alert notification burst used ${alertListRequests} list requests; visible result after ${Math.round(performance.now() - beforeBurstResult)} ms from completed ingest assertions.`);
   const processAlert = await prisma.alert.findFirstOrThrow({ where: { title } });
-  await pa.getByRole('row', { name: /Browser alert PROCESS/ }).getByText('LOW', { exact: true }).waitFor();
+  await pa.getByRole('row', { name: /Browser alert PROCESS/ }).getByText('LOW', { exact: true }).first().waitFor();
   await pa.getByRole('row', { name: /Browser alert PROCESS/ }).getByText('OPEN', { exact: true }).waitFor();
   await pa.getByRole('button', { name: title }).click();
   await pa.getByText('builtin.alert-fixture.process v1', { exact: true }).waitFor();
@@ -268,6 +274,88 @@ test('Chromium verifies login, isolation, notification delivery, logout, switchi
   const { data: listed } = await list.json();
   assert.equal(listed.pagination.total, 4);
   assert.equal(listed.alerts.length, 1);
+  const measured = async (route) => {
+    const start = performance.now();
+    const response = await get(a, route);
+    assert.equal(response.status, 200);
+    const { data } = await response.json();
+    t.diagnostic(`${route.split('?')[0]} returned in ${Math.round(performance.now() - start)} ms.`);
+    return data;
+  };
+  const detectionList = await measured('/api/detections?limit=2&page=1');
+  assert.equal(detectionList.pagination.total, 5);
+  assert.equal(detectionList.detections.length, 2);
+  const second = await measured('/api/detections?limit=2&page=2');
+  assert.ok(second.detections.every(({ id }) => !detectionList.detections.some((row) => row.id === id)));
+  const filtered = await measured(`/api/detections?endpointId=${ea.endpointId}&category=PROCESS&eventType=PROCESS_STARTED&alerted=false`);
+  assert.equal(filtered.pagination.total, 1);
+  const silentDetection = filtered.detections[0];
+  await measured(`/api/detections/${silentDetection.id}`);
+  await measured('/api/alerts?limit=1');
+  await measured(`/api/alerts/${processAlert.id}`);
+  const overview = await measured('/api/detections/overview?days=7');
+  assert.equal(overview.detections, 5);
+  assert.equal(overview.alerts, 4);
+  assert.equal(overview.detectionCategories.length, 4);
+  assert.equal((await (await get(b, '/api/detections/overview')).json()).data.detections, 0);
+  assert.equal((await (await get(b, `/api/detections?endpointId=${ea.endpointId}&page=2&limit=1`)).json()).data.pagination.total, 0);
+  assert.equal((await (await get(b, `/api/alerts?endpointId=${ea.endpointId}&page=2&limit=1`)).json()).data.pagination.total, 0);
+  for (const route of [`/api/detections/${silentDetection.id}`, `/api/events/${silentDetection.event.id}`, `/api/endpoints/${ea.endpointId}`]) {
+    const foreign = await get(b, route);
+    const unknown = await get(b, route.replace(/[^/]+$/, randomUUID()));
+    assert.equal(foreign.status, 404);
+    assert.equal(unknown.status, 404);
+    assert.deepEqual(await foreign.json(), await unknown.json());
+  }
+  assert.equal((await get(a, `/api/detections?ownerId=${randomUUID()}`)).status, 400);
+  assert.equal((await get(a, '/api/detections?limit=101')).status, 400);
+  assert.equal((await get(a, '/api/alerts?category=TEST')).status, 400);
+  const agentRead = await fetch(`${base}/api/detections`, { headers: { authorization: `Bearer ${ea.agentToken}` } });
+  assert.equal(agentRead.status, 401);
+  const [plan] = await prisma.$queryRaw`EXPLAIN (ANALYZE, FORMAT JSON)
+    SELECT d.id FROM "Detection" d JOIN "Endpoint" ep ON ep.id = d."endpointId"
+    WHERE ep."ownerId" = (SELECT "ownerId" FROM "Endpoint" WHERE id = ${ea.endpointId}::uuid)
+    ORDER BY d."evaluatedAt" DESC, d.id DESC LIMIT 25`;
+  const [alertPlan] = await prisma.$queryRaw`EXPLAIN (ANALYZE, FORMAT JSON)
+    SELECT a.id FROM "Alert" a JOIN "Endpoint" ep ON ep.id = a."endpointId"
+    WHERE ep."ownerId" = (SELECT "ownerId" FROM "Endpoint" WHERE id = ${ea.endpointId}::uuid)
+    AND a.status = 'OPEN' ORDER BY a."detectedAt" DESC, a.id DESC LIMIT 25`;
+  const [aggregatePlan] = await prisma.$queryRaw`EXPLAIN (ANALYZE, FORMAT JSON)
+    SELECT e.category, count(*) FROM "Detection" d JOIN "Endpoint" ep ON ep.id = d."endpointId"
+    JOIN "Event" e ON e.id = d."eventId" AND e."endpointId" = d."endpointId"
+    WHERE ep."ownerId" = (SELECT "ownerId" FROM "Endpoint" WHERE id = ${ea.endpointId}::uuid)
+    GROUP BY e.category`;
+  const nodes = (node) => [node['Node Type'] + (node['Index Name'] ? '(' + node['Index Name'] + ')' : ''),
+    ...(node.Plans ?? []).flatMap(nodes)];
+  t.diagnostic(`Detection plan nodes: ${nodes(plan['QUERY PLAN'][0].Plan).join(', ')}. Alert plan nodes: ${nodes(alertPlan['QUERY PLAN'][0].Plan).join(', ')}. Aggregate plan nodes: ${nodes(aggregatePlan['QUERY PLAN'][0].Plan).join(', ')}.`);
+  const renderStarted = performance.now();
+  await pa.getByRole('link', { name: 'Detections', exact: true }).click();
+  await pa.getByRole('button', { name: 'Silent matching rule' }).waitFor();
+  t.diagnostic(`Detection first useful render in ${Math.round(performance.now() - renderStarted)} ms.`);
+  await pa.getByLabel('Rows per page').fill('2');
+  await pa.getByRole('button', { name: 'Apply filters' }).click();
+  await pa.getByText(/Page 1 of 3/).waitFor();
+  const nextPageStarted = performance.now();
+  await pa.getByRole('button', { name: 'Next', exact: true }).click();
+  await pa.getByText(/Page 2 of 3/).waitFor();
+  t.diagnostic(`Detection next page rendered in ${Math.round(performance.now() - nextPageStarted)} ms.`);
+  await pa.getByLabel('Has Alert').selectOption('false');
+  await pa.getByRole('button', { name: 'Apply filters' }).click();
+  await pa.getByText(/1 results/).waitFor();
+  let detectionRequests = 0;
+  pa.on('request', (request) => { if (new URL(request.url()).pathname === '/api/detections') detectionRequests++; });
+  const refreshed = pa.waitForResponse((response) => new URL(response.url()).pathname === '/api/detections');
+  await pa.getByRole('button', { name: 'Refresh', exact: true }).click();
+  await refreshed;
+  assert.equal(detectionRequests, 1);
+  await pa.getByRole('button', { name: 'Silent matching rule' }).click();
+  await pa.getByText('This Detection has no associated Alert.').waitFor();
+  await pa.getByRole('table', { name: 'Condition evidence' }).waitFor();
+  await pa.getByRole('link', { name: 'Open source Event' }).click();
+  await pa.getByRole('region', { name: 'Source Event' }).getByText(silentDetection.event.id, { exact: true }).waitFor();
+  await pa.getByRole('link', { name: 'Open endpoint fixture-host-a' }).click();
+  await pa.getByRole('region', { name: 'Endpoint context' }).getByText('fixture-host-a', { exact: true }).waitFor();
+  await pa.getByRole('link', { name: 'Alerts', exact: true }).first().click();
   const original = await prisma.alert.update({ where: { id: processAlert.id }, data: { status: 'RESOLVED' } });
   const index = jobs.findIndex(({ eventId }) => eventId === processAlert.sourceEventId);
   const beforeVersionUpdate = await (await get(a, `/api/alerts/${original.id}`)).json();
@@ -279,6 +367,15 @@ test('Chromium verifies login, isolation, notification delivery, logout, switchi
   assert.deepEqual(await prisma.alert.findUnique({ where: { id: original.id } }), original);
   assert.deepEqual(await (await get(a, `/api/alerts/${original.id}`)).json(), beforeVersionUpdate);
   assert.equal(await prisma.alert.count(), 4);
+  for (const finding of await prisma.alert.findMany({ where: { detectionId: { not: null } } })) {
+    await pa.goto(`${base}/alerts/${finding.id}`);
+    const detail = pa.getByRole('region', { name: 'Alert details' });
+    await detail.getByRole('table', { name: 'Condition evidence' }).waitFor();
+    await detail.getByText(finding.id, { exact: true }).waitFor();
+    assert.equal(await detail.getByRole('link', { name: 'Open Detection' }).count(), 1);
+    await detail.getByRole('link', { name: 'Open source Event' }).click();
+    await pa.getByRole('region', { name: 'Source Event' }).getByText(finding.sourceEventId, { exact: true }).waitFor();
+  }
   const [connections] = await prisma.$queryRaw`SELECT count(*)::int AS count FROM pg_stat_activity WHERE datname = current_database()`;
   const [storage] = await prisma.$queryRaw`SELECT max(pg_column_size(evidence)) AS "maxEvidenceBytes",
     max(octet_length((evidence->'explanation')::text)) AS "maxExplanationBytes" FROM "Detection"`;
@@ -303,12 +400,25 @@ test('Chromium verifies login, isolation, notification delivery, logout, switchi
     osName: 'Fixture', architecture: 'X64', username: 'fixture', agentVersion: '1',
   } });
   const { createAlert } = require('../src/services/alert.service');
+  const historicalEvent = await prisma.event.create({ data: {
+    endpointId: ownerless.id, eventType: 'PROCESS_STARTED', payload: { processName: 'fixture' },
+  } });
+  assert.equal((await get(a, `/api/events/${historicalEvent.id}`)).status, 404);
+  assert.equal((await get(b, `/api/endpoints/${ownerless.id}`)).status, 404);
   const legacy = await createAlert({ endpointId: ownerless.id, title: 'Ownerless fixture', type: 'fixture', severity: 'LOW' });
   assert.equal((await get(a, `/api/alerts/${legacy.id}`)).status, 404);
   assert.equal((await get(b, `/api/alerts/${legacy.id}`)).status, 404);
   await createAlert({ endpointId: eb.endpointId, title: 'Historical fixture alert', type: 'fixture', severity: 'MEDIUM' });
   await pa.getByRole('button', { name: 'Historical fixture alert' }).click();
   await pa.getByRole('region', { name: 'Alert details' }).getByText('Historical fixture alert', { exact: true }).waitFor();
+  await pa.getByText('No Detection provenance is recorded for this historical Alert.').waitFor();
+  await pa.goto(`${base}/detections/${silentDetection.id}`);
+  await pa.getByRole('alert').getByText('This record could not be opened.').waitFor();
+  assert.equal(await pa.getByText('Silent matching rule', { exact: true }).count(), 0);
+  await pa.goto(`${base}/investigation/events/${silentDetection.event.id}`);
+  await pa.getByRole('alert').getByText('This record could not be opened.').waitFor();
+  await pa.goBack();
+  await pa.getByRole('alert').getByText('This record could not be opened.').waitFor();
   assert.equal(await pa.getByText('Ownerless fixture', { exact: true }).count(), 0);
   await pa.getByRole('button', { name: 'Sign out' }).click();
   await login(pa, a);

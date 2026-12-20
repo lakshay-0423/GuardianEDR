@@ -1,5 +1,4 @@
 const prisma = require('../config/prisma');
-const { Prisma } = require('@prisma/client');
 const { publish } = require('../websocket/publications');
 const logger = require('../config/logger');
 const { getDashboardEndpointFilter } = require('./endpointAccess.service');
@@ -35,30 +34,39 @@ const materializeAlerts = async (tx, { eventId, endpointId, policyRevisionId }, 
   });
 };
 
+const { range, eventFilter, eventSummary, detectionSummary, detectionDetail, projectDetection, listPage } =
+  require('./investigation.service');
+
 const summary = {
   id: true, type: true, title: true, severity: true, status: true, createdAt: true, detectedAt: true,
   endpoint: { select: { id: true, hostname: true } },
+  sourceEvent: { select: eventSummary },
+  detection: { select: detectionSummary },
 };
-const listAlerts = async (userId, { endpointId, severity, status, page, limit }) => {
-  const where = { severity, status, endpoint: { is: getDashboardEndpointFilter(userId, { id: endpointId }) } };
-  const [total, alerts] = await prisma.$transaction([
-    prisma.alert.count({ where }),
-    prisma.alert.findMany({ where, select: summary, orderBy: [{ detectedAt: 'desc' }, { id: 'desc' }],
-      skip: (page - 1) * limit, take: limit }),
-  ], { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
-  return { alerts, pagination: { total, page, limit, totalPages: Math.ceil(total / limit) } };
+const projectAlert = ({ endpoint, sourceEvent, detection, ...alert }) => ({
+  ...alert, endpoint, sourceEvent: sourceEvent?.endpointId === endpoint.id ? sourceEvent : null,
+  detection: detection ? projectDetection(detection) : null,
+});
+const listAlerts = async (userId, filters) => {
+  const { endpointId, severity, status, category, confidence, ruleId, from, to } = filters;
+  const endpoint = getDashboardEndpointFilter(userId, { id: endpointId });
+  const where = {
+    severity, status, createdAt: range(from, to), endpoint: { is: endpoint },
+    ...(category && { sourceEvent: { is: { ...eventFilter(category), endpoint: { is: endpoint } } } }),
+    ...((confidence || ruleId) && { detection: { is: {
+      confidence, ...(ruleId && { policyRule: { is: { ruleId } } }),
+    } } }),
+  };
+  const { rows, pagination } = await listPage(prisma.alert, where, summary, 'detectedAt', filters);
+  return { alerts: rows.map(projectAlert), pagination };
 };
 
-const getAlert = (userId, id) => prisma.alert.findFirst({
-  where: { id, endpoint: { is: getDashboardEndpointFilter(userId) } },
-  select: {
-    ...summary, description: true, resolvedAt: true,
-    sourceEvent: { select: { id: true, producerEventId: true, category: true, eventType: true, source: true, occurredAt: true } },
-    detection: { select: { id: true, evidence: true, explanationCode: true, severity: true, confidence: true, evaluatedAt: true,
-      policyRevisionId: true, policyRule: { select: { ruleVersion: { select: {
-        id: true, version: true, rule: { select: { key: true } },
-      } } } } } },
-  },
-});
+const getAlert = async (userId, id) => {
+  const row = await prisma.alert.findFirst({
+    where: { id, endpoint: { is: getDashboardEndpointFilter(userId) } },
+    select: { ...summary, description: true, resolvedAt: true, detection: { select: detectionDetail } },
+  });
+  return row ? projectAlert(row) : null;
+};
 
 module.exports = { createAlert, notifyAlerts, materializeAlerts, listAlerts, getAlert };

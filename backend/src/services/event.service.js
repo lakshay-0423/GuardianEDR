@@ -67,4 +67,12 @@ const listEventLogs = async (userId, {
   };
 };
 
-module.exports = { listEventLogs };
+const getOwnedEvent = async (userId, id) => {
+  const row = await prisma.event.findFirst({
+    where: { id, endpoint: { is: getDashboardEndpointFilter(userId) } },
+    select: { ...eventFields, endpoint: { select: { id: true, hostname: true } } },
+  });
+  return row ? projectEvent(row) : null;
+};
+
+module.exports = { listEventLogs, getOwnedEvent };

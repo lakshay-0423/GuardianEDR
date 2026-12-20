@@ -63,3 +63,7 @@ See [Durable telemetry delivery](docs/telemetry-delivery.md) for batching, prote
 See [File event ingestion](docs/file-telemetry.md) for watcher scope, internal exclusions, and owner-scoped reads.
 Open **File events** in the dashboard to inspect collected file activity by endpoint, operation, and occurrence time.
 Open **Network events** to inspect TCP and UDP observations by endpoint, transport, observation type, and occurrence time.
+
+## Detection investigation
+
+See the [dashboard API and behavior](docs/detection-dashboard.md) and [analyst workflow](docs/detection-investigation-workflow.md).

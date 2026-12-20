@@ -26,7 +26,7 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
   const credentialFile = path.join(agentStorage, 'agent-credentials.dat');
   const frontend = express();
   frontend.use(express.static(path.resolve(__dirname, '../../frontend/dist')));
-  frontend.get(['/login', '/events', '/events/files', '/events/network', '/events/security'],
+  frontend.get(['/login', '/events', '/events/files', '/events/network', '/events/security', '/detections/:id', '/investigation/events/:id'],
     (_, res) => res.sendFile(path.resolve(__dirname, '../../frontend/dist/index.html')));
   let app, browser, prisma, ws, server, agent, latestAgentBearer, detectionWorker, processIndicator, fileIndicator, remoteIndicator, securityIndicator;
   let securityPair;
@@ -839,6 +839,29 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
       await foreign.page.getByText('No Security events received', { exact: true }).waitFor();
       t.diagnostic('Chromium verified native 4688, Security details and filters, synthetic pagination and record precision, and foreign isolation');
       t.diagnostic(`Browser timings (single sample): first native row ${firstRowMs.toFixed(1)} ms, details ${detailsMs.toFixed(1)} ms, next page ${nextMs.toFixed(1)} ms.`);
+    }
+    if (detectionFixture) {
+      const matches = await prisma.detection.findMany({
+        where: { endpointId: endpoint.id }, select: { id: true, eventId: true, evidence: true },
+      });
+      const displayCategories = ['PROCESS', 'FILE', ...(networkFixture ? ['NETWORK'] : []),
+        ...(securityFixture ? ['WINDOWS_SECURITY'] : [])];
+      for (const category of displayCategories) {
+        const sourceEvents = recovered.filter((record) => record.category === category);
+        const match = matches.find((finding) => sourceEvents.some(({ id }) => finding.eventId === id));
+        assert.ok(match, 'Missing a native Detection for ' + category);
+        const source = sourceEvents.find(({ id }) => id === match.eventId);
+        await owner.page.goto(base + '/detections/' + match.id);
+        const detail = owner.page.getByRole('region', { name: 'Detection details' });
+        await detail.getByText(source.source, { exact: true }).waitFor();
+        const evidence = detail.getByRole('table', { name: 'Condition evidence' });
+        await evidence.waitFor();
+        assert.equal(await evidence.locator('tbody tr').count(), match.evidence.conditions.length);
+        if (category === 'WINDOWS_SECURITY') await detail.getByText(source.payload.recordId, { exact: true }).waitFor();
+        await detail.getByRole('link', { name: 'Open source Event' }).click();
+        await owner.page.getByRole('region', { name: 'Source Event' }).getByText(source.producerEventId, { exact: true }).waitFor();
+      }
+      t.diagnostic('Investigation details and source navigation displayed native ' + displayCategories.join(', ') + ' evidence.');
     }
     if (detectionFixture && networkFixture) {
       const ports = once(networkFixture, 'message', { signal: AbortSignal.timeout(10000) });

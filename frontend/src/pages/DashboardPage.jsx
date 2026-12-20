@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiRequest } from '../api/client';
 import useAuth from '../auth/useAuth';
 import LoadingState from '../components/LoadingState';
+import InvestigationOverview from '../components/InvestigationOverview';
 import DashboardLayout from '../components/DashboardLayout';
 import StatCard from '../components/StatCard';
 import useDashboardSocket from '../websocket/useDashboardSocket';
@@ -63,7 +64,19 @@ const DashboardPage = () => {
 
   const reconcile = useCallback(() => refresh.current?.request(), []);
 
-  const connectionStatus = useDashboardSocket(reconcile, reconcile);
+  const [investigationRevision, setInvestigationRevision] = useState(0);
+  const refreshFindings = useRef(null);
+  useEffect(() => {
+    const queue = createRefreshQueue(async () => setInvestigationRevision((revision) => revision + 1), 1000);
+    refreshFindings.current = queue;
+    return () => queue.stop();
+  }, []);
+  const onNotification = useCallback(({ type }) => {
+    if (type === 'alert.created' || type === 'detection.changed') refreshFindings.current?.request();
+    if (type !== 'detection.changed') reconcile();
+  }, [reconcile]);
+  const onReconnect = useCallback(() => { reconcile(); refreshFindings.current?.request(); }, [reconcile]);
+  const connectionStatus = useDashboardSocket(onNotification, onReconnect);
 
   const handleLogout = async () => {
     setIsSigningOut(true);
@@ -105,6 +118,8 @@ const DashboardPage = () => {
               <StatCard label="Isolation recorded" value={summary.isolatedEndpoints} tone="neutral" />
               <StatCard label="Total alerts" value={summary.totalAlerts} tone="alert" />
             </section>
+
+            <InvestigationOverview revision={investigationRevision} />
 
             <section className="endpoint-panel" aria-labelledby="endpoint-title">
               <div className="section-heading">
