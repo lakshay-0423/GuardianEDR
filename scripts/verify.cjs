@@ -73,16 +73,25 @@ const detection = ['Detection integrity and historical upgrade', 'test:detection
 const detectionScheduling = ['Detection scheduling and crash recovery', 'test:detection-scheduling', [
   'GUARDIAN_DETECTION_SCHEDULING_TEST_DATABASE_URL',
 ]];
-const telemetryWorkload = async (mode) => {
+const telemetryWorkload = async (mode, detectionRun = false, profile) => {
   if (!windows) throw new Error('Telemetry workload verification requires Windows DPAPI');
   if (mode === 'performance') buildFrontend();
   run('Release workload build', 'dotnet', ['build', agentProject, '-c', 'Release']);
   const { provisionFixtures } = require('../backend/test/provisionFixtures');
   await provisionFixtures(['GUARDIAN_PERFORMANCE_TEST_DATABASE_URL'], (environment) =>
     run(`Telemetry ${mode}`, process.execPath, ['backend/test/telemetryPerformance.cjs'], root,
-      { ...environment, GUARDIAN_TELEMETRY_WORKLOAD: mode }, 1200000));
+      { ...environment, GUARDIAN_TELEMETRY_WORKLOAD: mode,
+        GUARDIAN_DETECTION_WORKLOAD: detectionRun ? '1' : '0', ...(profile && { GUARDIAN_TELEMETRY_PROFILE: profile }) }, 1200000));
+};
+const detectionMatrix = async () => {
+  const { provisionFixtures } = require('../backend/test/provisionFixtures');
+  await provisionFixtures(['GUARDIAN_DETECTION_SCHEDULING_TEST_DATABASE_URL'], (environment) =>
+    node('Detection performance matrix', ['backend/test/detectionPerformance.cjs'], root, environment, 240000));
 };
 const modes = {
+  'detection:soak': () => telemetryWorkload('performance', true, 'soak'),
+  'detection:reliability': async () => { await telemetryWorkload('reliability', true); await integration([detectionScheduling]); },
+  'detection:performance': async () => { await detectionMatrix(); await telemetryWorkload('performance', true, 'short'); },
   'telemetry:performance': () => telemetryWorkload('performance'),
   'telemetry:reliability': () => telemetryWorkload('reliability'),
   'telemetry:contracts': () => {

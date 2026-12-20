@@ -18,6 +18,8 @@ const shortened = process.env.GUARDIAN_TELEMETRY_PROFILE === 'short';
 const soak = process.env.GUARDIAN_TELEMETRY_PROFILE === 'soak';
 const soakMinutes = Number(process.env.GUARDIAN_TELEMETRY_SOAK_MINUTES ?? 15);
 assert.ok(Number.isInteger(soakMinutes) && soakMinutes >= 3 && soakMinutes <= 15, 'Use a bounded 3–15 minute soak');
+const detection = process.env.GUARDIAN_DETECTION_WORKLOAD === '1';
+const loadDetection = require('./detectionWorkload.fixture.cjs');
 const reliability = process.env.GUARDIAN_TELEMETRY_WORKLOAD === 'reliability';
 const report = (phase, values) => console.log(JSON.stringify({ phase, ...values }));
 const total = (values) => values.reduce((sum, value) => sum + value, 0);
@@ -39,13 +41,12 @@ const wait = async (label, condition, limit = 90000) => {
 const run = async () => {
   const [url] = await openFixtures(['GUARDIAN_PERFORMANCE_TEST_DATABASE_URL']);
   prismaMigrate('deploy', url);
-  configureFixture(url, { AGENT_ACCESS_SECONDS: '30' });
-  const app = require('../src/app');
-  const db = require('../src/config/prisma');
+  configureFixture(url, { AGENT_ACCESS_SECONDS: '30', DETECTION_SCHEDULING_ENABLED: detection ? 'true' : 'false' });
+  let app;
   const frontend = require('express')();
   const dist = path.resolve(__dirname, '../../frontend/dist');
   frontend.use(require('express').static(dist));
-  frontend.get(['/login', '/events/security'], (_, res) => res.sendFile(path.join(dist, 'index.html')));
+  frontend.get(['/login', '/events/security', '/detections', '/alerts'], (_, res) => res.sendFile(path.join(dist, 'index.html')));
   const root = await mkdtemp(path.join(os.tmpdir(), 'guardian-perf-'));
   const spool = path.join(root, 'telemetry');
   const loop = monitorEventLoopDelay({ resolution: 20 });
@@ -54,15 +55,23 @@ const run = async () => {
   let seenRenewals = 0;
   let batchFailures = 0;
   let batchSuccesses = 0;
+  const batchTimes = [];
+  let detectionWorkers;
+  let workloadFailed = false;
   const { server, base } = await loopbackServer((req, res) => {
     if (req.url === '/api/agent/events/batch' && backendBlocked) { req.socket.destroy(); return; }
     if (req.url === '/api/agent/credentials/refresh') res.once('finish', () => { if (res.statusCode === 200) seenRenewals++; });
+    const received = performance.now();
     if (req.url === '/api/agent/events/batch') res.once('finish', () => {
       if (res.statusCode >= 500) batchFailures++;
-      if (res.statusCode === 200) batchSuccesses++;
+      if (res.statusCode === 200) { batchSuccesses++; batchTimes.push(performance.now() - received); }
     });
     (req.url.startsWith('/api/') ? app : frontend)(req, res);
   });
+  process.env.WS_ALLOWED_ORIGINS = base;
+  app = require('../src/app');
+  const db = require('../src/config/prisma');
+  const sockets = detection && !reliability ? require('../src/websocket').initializeWebSocketServer(server) : null;
   let agent;
   const stop = async (abrupt = false) => {
     if (!agent) return;
@@ -112,12 +121,26 @@ const run = async () => {
       assert.equal(response.status, 201);
       return { ...(await response.json()).data, email, password };
     };
+    const signIn = async ({ email, password }) => {
+      const response = await request('/api/auth/login', null, { email, password });
+      assert.equal(response.status, 200);
+      return (await response.json()).data.tokens.accessToken;
+    };
     const [owner, foreign] = await Promise.all([account(), account()]);
     const endpoint = await db.endpoint.create({ data: { ownerId: owner.user.id, agentId: randomUUID(), deviceUuid: randomUUID(),
       hostname: 'workload-fixture', osName: 'Windows fixture', architecture: 'X64', username: 'fixture', agentVersion: '1' } });
     const credentials = { ...await issueAgentFixture(db, endpoint), registeredAtUtc: new Date().toISOString() };
     const where = { endpointId: endpoint.id };
     const rows = () => db.event.findMany({ where, select: { producerEventId: true, category: true, createdAt: true, occurredAt: true } });
+    let secondary, activateOwner, secondaryEvents = 0;
+    if (detection) {
+      secondary = await loadDetection.secondaryEndpoint(db, foreign.user.id);
+      activateOwner = await loadDetection.createPolicyFixture(owner.user.id, 11, true);
+      const activateForeign = await loadDetection.createPolicyFixture(foreign.user.id, 1, false);
+      await activateOwner();
+      await activateForeign();
+      detectionWorkers = loadDetection.workerFixture(db, 2);
+    }
     await start(credentials);
     const beginIdle = await command('snapshot');
     const idleStart = performance.now();
@@ -130,6 +153,8 @@ const run = async () => {
       os: os.release(), postgres: (await db.$queryRaw`SELECT current_setting('server_version') AS version`)[0].version });
 
     if (reliability) {
+      assert.ok(!detection || process.env.GUARDIAN_PERF_RESTART_DIR,
+        'Detection reliability requires an explicitly disposable restart cluster');
       backendBlocked = true;
       const submitted = await command('produce', 24, 0);
       assert.equal(total(submitted.accepted), 24);
@@ -158,12 +183,31 @@ const run = async () => {
         assert.equal(Number(listeningPort), port);
         const pgCtl = process.env.GUARDIAN_PERF_PG_CTL;
         assert.equal(path.basename(pgCtl ?? '').toLowerCase(), 'pg_ctl.exe');
+        let frozen;
+        const detectionQueue = detection && require('../src/services/detectionQueue.service');
+        if (detection) {
+          await loadDetection.drain(db);
+          await detectionWorkers.stop();
+          const response = await request('/api/agent/events/batch', secondary.credential.agentToken, { events: loadDetection.freshEvents(1) });
+          assert.equal(response.status, 200);
+          assert.equal((await response.json()).data.results[0].status, 'accepted');
+          secondaryEvents++;
+          const [job] = await detectionQueue.claim(db, 1, 3000);
+          assert.ok(job);
+          const plan = await require('../src/services/detectionWorker.service').evaluateJob(db, job);
+          assert.equal(plan.failure, undefined);
+          frozen = { job, plan };
+        }
         const before = batchSuccesses;
         const previousFailures = batchFailures;
         const start = performance.now();
         await exec(pgCtl, ['-D', cluster, '-m', 'fast', '-w', 'stop'], { timeout: 30000, windowsHide: true });
         let pendingIds;
         try {
+          if (frozen) {
+            await assert.rejects(detectionQueue.claim(db, 1, 3000));
+            await assert.rejects(detectionQueue.complete(db, frozen.job, frozen.plan));
+          }
           const produced = await command('produce', 16, 0);
           assert.equal(total(produced.accepted), 16);
           await wait('database outage retained pending events', async () => batchFailures > previousFailures
@@ -175,10 +219,23 @@ const run = async () => {
             { timeout: 30000, windowsHide: true });
         }
         const outageMs = performance.now() - start;
+        if (frozen) {
+          assert.equal(await db.detection.count({ where: { eventId: frozen.job.eventId } }), 0);
+          assert.equal(await db.alert.count({ where: { sourceEventId: frozen.job.eventId } }), 0);
+          detectionWorkers = loadDetection.workerFixture(db, 2);
+        }
         const restoredMs = await wait('database restart drain', async () => (await spoolEntries()).length === 0
           && await db.event.count({ where }) === 40);
         const persistedIds = new Set((await rows()).map(({ producerEventId }) => producerEventId.replaceAll('-', '') + '.evt'));
         assert.ok(pendingIds.every((id) => persistedIds.has(id)));
+        if (frozen) {
+          const recovered = await loadDetection.drain(db);
+          assert.equal(await detectionQueue.complete(db, frozen.job, frozen.plan), 'STALE');
+          const job = await db.detectionJob.findUniqueOrThrow({ where: { id: frozen.job.id } });
+          assert.equal(job.status, 'COMPLETED');
+          assert.equal(job.attempts, 2);
+          report('detection-database-recovery', { ...recovered, attempts: job.attempts, staleCompletion: 'STALE' });
+        }
         report('database-restart', { outageMs, restoredMs, retained: 16, failedBatches: batchFailures - previousFailures,
           prematureSuccess: 0, persistedAfter: 40, pendingAfter: 0 });
       } else report('database-restart', { skipped: 'Explicit disposable cluster configuration was not provided' });
@@ -186,9 +243,14 @@ const run = async () => {
       const settings = soak ? Array.from({ length: soakMinutes }, () => [5, 60])
         : shortened ? [[5, 10], [25, 12], [100, 12]] : [[5, 60], [25, 120], [100, 120]];
       let previous = new Set();
+      let windowNumber = 0;
       for (const [rate, seconds] of soak ? settings : [...settings, [0, 0]]) {
         const count = rate === 0 ? 500 : rate * seconds;
         const before = await command('snapshot');
+        const firstBatch = batchTimes.length;
+        windowNumber++;
+        const peakJobs = {};
+        let activeSample;
         const cpu = process.cpuUsage();
         loop.reset();
         const startTime = performance.now();
@@ -196,16 +258,45 @@ const run = async () => {
         const sample = setInterval(() => spoolEntries().then((entries) => {
           peakSpoolRecords = Math.max(peakSpoolRecords, entries.length);
         }).catch(() => {}), 1000);
+        const workerSample = detection && setInterval(() => {
+          if (activeSample) return;
+          activeSample = loadDetection.sampleBacklog(db).then((sample) => {
+            for (const [key, value] of Object.entries(sample)) peakJobs[key] = Math.max(peakJobs[key] ?? 0, value);
+          }).finally(() => { activeSample = undefined; });
+          activeSample.catch(() => {});
+        }, 1000);
         let produced, drainMs;
         try {
-          produced = await command('produce', count, rate);
+          const producing = command('produce', count, rate);
+          producing.catch(() => {});
+          if (detection) {
+            const token = await signIn(owner);
+            const secondaryAccess = await request('/api/agent/credentials/refresh', null, {
+              endpointId: secondary.endpoint.id, agentId: secondary.endpoint.agentId,
+              renewableCredential: secondary.credential.renewableCredential,
+            });
+            assert.equal(secondaryAccess.status, 200, 'Secondary fixture credential renewal');
+            secondary.credential = (await secondaryAccess.json()).data;
+            const [dashboard, sent] = await Promise.all([
+              request('/api/detections/overview?days=1', token),
+              request('/api/agent/events/batch', secondary.credential.agentToken, { events: loadDetection.freshEvents(4) }),
+            ]);
+            assert.equal(dashboard.status, 200, 'Fixture Detection overview request');
+            assert.equal(sent.status, 200, 'Secondary owner batch request');
+            assert.ok((await sent.json()).data.results.every(({ status }) => status === 'accepted'));
+            secondaryEvents += 4;
+            if (windowNumber === 2) report('policy-activation', { activationMs: (await activateOwner()).activationMs });
+          }
+          produced = await producing;
           drainMs = await wait('profile drain', async () => {
             const state = await command('snapshot');
             return state.queue === 0 && state.durable - before.durable + state.dropped - before.dropped
               + state.storageFailures - before.storageFailures === count
               && state.accepted - before.accepted + state.duplicates - before.duplicates === state.durable - before.durable;
           });
-        } finally { clearInterval(sample); }
+        } finally { clearInterval(sample); clearInterval(workerSample); await activeSample; }
+        if (detection) report('detection-window', { rate, windowNumber, peakJobs,
+          httpBatchMs: loadDetection.stats(batchTimes.slice(firstBatch)), ...(await loadDetection.drain(db)) });
         const admitted = total(produced.accepted);
         assert.equal(admitted + total(produced.rejected), count);
         const state = await command('snapshot');
@@ -228,35 +319,64 @@ const run = async () => {
       }
       assert.ok(seenRenewals > 0);
       await stop();
-      const apiEndpoint = await db.endpoint.create({ data: { ownerId: owner.user.id, agentId: randomUUID(), deviceUuid: randomUUID(),
-        hostname: 'backend-load-fixture', osName: 'Windows fixture', architecture: 'X64', username: 'fixture', agentVersion: '1' } });
-      const back = await issueAgentFixture(db, apiEndpoint);
-      for (const size of [1, 10, 50, 100]) {
-        const times = [];
-        for (let iteration = 0; iteration < 10; iteration++) {
-          const events = Array.from({ length: size }, (_, i) => ({
-            ...fixtures[i % fixtures.length], eventId: randomUUID(), occurredAt: new Date().toISOString(),
-          }));
-          const start = performance.now();
-          const response = await request(size === 1 ? '/api/agent/events' : '/api/agent/events/batch', back.agentToken,
-            size === 1 ? events[0] : { events });
-          assert.equal(response.status, size === 1 ? 201 : 200);
-          const { data } = await response.json();
-          if (size > 1) assert.ok(data.results.length === size && data.results.every(({ status }) => status === 'accepted'));
-          times.push(performance.now() - start);
+      if (!detection) {
+        const apiEndpoint = await db.endpoint.create({ data: { ownerId: owner.user.id, agentId: randomUUID(), deviceUuid: randomUUID(),
+          hostname: 'backend-load-fixture', osName: 'Windows fixture', architecture: 'X64', username: 'fixture', agentVersion: '1' } });
+        const back = await issueAgentFixture(db, apiEndpoint);
+        for (const size of [1, 10, 50, 100]) {
+          const times = [];
+          for (let iteration = 0; iteration < 10; iteration++) {
+            const events = Array.from({ length: size }, (_, i) => ({
+              ...fixtures[i % fixtures.length], eventId: randomUUID(), occurredAt: new Date().toISOString(),
+            }));
+            const start = performance.now();
+            const response = await request(size === 1 ? '/api/agent/events' : '/api/agent/events/batch', back.agentToken,
+              size === 1 ? events[0] : { events });
+            assert.equal(response.status, size === 1 ? 201 : 200);
+            const { data } = await response.json();
+            if (size > 1) assert.ok(data.results.length === size && data.results.every(({ status }) => status === 'accepted'));
+            times.push(performance.now() - start);
+          }
+          report('backend-ingest', { size, eventsPerSecond: size * times.length * 1000 / total(times), latencyMs: stats(times) });
         }
-        report('backend-ingest', { size, eventsPerSecond: size * times.length * 1000 / total(times), latencyMs: stats(times) });
       }
     }
-    const signIn = async ({ email, password }) => {
-      const response = await request('/api/auth/login', null, { email, password });
-      assert.equal(response.status, 200);
-      return (await response.json()).data.tokens.accessToken;
-    };
+    if (detection) {
+      await loadDetection.drain(db);
+      const counts = await loadDetection.reconcile(db, [endpoint.id, secondary.endpoint.id], await db.event.count({ where }) + secondaryEvents);
+      assert.equal(await db.event.count({ where: { endpointId: secondary.endpoint.id } }), secondaryEvents);
+      assert.equal(await db.alert.count({ where: { endpointId: secondary.endpoint.id } }), 0);
+      assert.ok(counts.detections > 0 && counts.alerts > 0);
+      report('detection-workers', detectionWorkers.metrics);
+    }
     const [ownerToken, foreignToken] = await Promise.all([signIn(owner), signIn(foreign)]);
     const foreignQuery = await request(`/api/events?endpointId=${endpoint.id}`, foreignToken);
     assert.equal(foreignQuery.status, 200);
     assert.equal((await foreignQuery.json()).data.pagination.total, 0);
+    if (detection) {
+      const finding = await db.detection.findFirstOrThrow({ where, select: { id: true } });
+      const alert = await db.alert.findFirstOrThrow({ where, select: { id: true } });
+      for (const noun of ['detections', 'alerts']) {
+        const result = await request('/api/' + noun + '?endpointId=' + endpoint.id, foreignToken);
+        assert.equal(result.status, 200);
+        assert.equal((await result.json()).data.pagination.total, 0);
+      }
+      for (const [route, label] of [
+        ['/api/detections', 'detections'], ['/api/alerts', 'alerts'],
+        ['/api/detections/' + finding.id, 'detection detail'], ['/api/alerts/' + alert.id, 'alert detail'],
+        ['/api/detections/overview?days=1', 'overview'],
+      ]) {
+        const samples = [];
+        for (let i = 0; i < 25; i++) {
+          const started = performance.now();
+          const response = await request(route, ownerToken);
+          assert.equal(response.status, 200);
+          await response.json();
+          samples.push(performance.now() - started);
+        }
+        report('investigation-query', { route: label, latencyMs: loadDetection.stats(samples) });
+      }
+    }
     for (const route of ['/api/events', `/api/endpoints/${endpoint.id}/events`,
       '/api/events?category=WINDOWS_SECURITY&eventVersion=2&page=1&limit=25',
       '/api/events?category=NETWORK&protocol=UDP&page=2&limit=25']) {
@@ -290,6 +410,7 @@ const run = async () => {
       const browser = await chromium.launch(process.env.GUARDIAN_CHROMIUM_CHANNEL ? { channel: process.env.GUARDIAN_CHROMIUM_CHANNEL } : {});
       try {
         const page = await browser.newPage();
+        page.setDefaultTimeout(15000);
         await page.goto(base + '/login');
         await page.getByLabel('Email address').fill(owner.email);
         await page.getByLabel('Password').fill(owner.password);
@@ -319,12 +440,65 @@ const run = async () => {
         await delay(1000);
         assert.equal(requests - beforeRefresh, 1);
         report('chromium', { rowsMs, detailsMs, nextMs, requests, refreshRequests: requests - beforeRefresh });
+        if (detection) {
+          let listingRequests = 0;
+          page.on('request', (item) => {
+            if (new URL(item.url()).pathname === '/api/detections') listingRequests++;
+          });
+          const first = performance.now();
+          await page.getByRole('link', { name: 'Detections', exact: true }).click();
+          const detectionList = page.getByRole('region', { name: 'Detection list' });
+          const detectionTable = detectionList.getByRole('table');
+          await detectionTable.locator('tbody tr').first().waitFor();
+          const renderingMs = performance.now() - first;
+          assert.ok(await detectionTable.locator('tbody tr').count() <= 25);
+          const detail = performance.now();
+          await detectionTable.locator('tbody tr').first().getByRole('button').first().click();
+          await page.getByRole('table', { name: 'Condition evidence' }).waitFor();
+          const evidenceMs = performance.now() - detail;
+          await page.getByLabel('Rows per page').fill('2');
+          const filtered = page.waitForResponse((response) => {
+            const target = new URL(response.url());
+            return target.pathname === '/api/detections' && target.searchParams.get('limit') === '2';
+          });
+          const filter = performance.now();
+          await page.getByRole('button', { name: 'Apply filters' }).click();
+          assert.equal((await filtered).status(), 200);
+          await page.waitForFunction(() => document.querySelectorAll('[aria-label="Detection list"] tbody tr').length === 2);
+          report('investigation-chromium', { renderingMs, evidenceMs, filterMs: performance.now() - filter, listingRequests });
+          await page.getByRole('link', { name: 'Alerts', exact: true }).click();
+          await page.getByText('Realtime connected', { exact: true }).waitFor();
+          const alertList = page.getByRole('region', { name: 'Alert list' }).getByRole('table');
+          await alertList.locator('tbody tr').first().waitFor();
+          const probe = await loadDetection.secondaryEndpoint(db, owner.user.id);
+          let alertRequests = 0;
+          page.on('request', (item) => { if (new URL(item.url()).pathname === '/api/alerts') alertRequests++; });
+          const beforeProbe = performance.now();
+          const sent = await request('/api/agent/events/batch', probe.credential.agentToken, { events: loadDetection.freshEvents(4) });
+          assert.equal(sent.status, 200);
+          assert.ok((await sent.json()).data.results.every(({ status }) => status === 'accepted'));
+          const probeRows = alertList.locator('tbody tr').filter({ hasText: probe.endpoint.hostname });
+          await probeRows.nth(2).waitFor();
+          const visibleAt = Date.now();
+          const latest = await db.alert.findFirstOrThrow({ where: { endpointId: probe.endpoint.id }, orderBy: { createdAt: 'desc' } });
+          await loadDetection.drain(db);
+          const probeCounts = await loadDetection.reconcile(db, [probe.endpoint.id], 4);
+          assert.equal(probeCounts.alerts, 3);
+          assert.ok(alertRequests >= 1 && alertRequests <= 4);
+          report('live-alert-chromium', { visibleMs: performance.now() - beforeProbe,
+            commitToVisibleMs: visibleAt - latest.createdAt, listRequests: alertRequests, probeCounts });
+        }
       } finally { await browser.close(); }
     }
     report('complete', { persisted: await db.event.count({ where }), renewals: seenRenewals });
+  } catch (error) {
+    workloadFailed = true;
+    throw error;
   } finally {
     loop.disable();
-    try { await stop(); } finally {
+    await detectionWorkers?.stop();
+    sockets?.close();
+    try { await stop(workloadFailed); } finally {
       await closeHttp(server);
       await db.$disconnect();
       const resolved = path.resolve(root);
