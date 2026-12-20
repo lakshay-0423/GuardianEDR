@@ -17,3 +17,5 @@ All rule keys have a configured slug suffix. Version 1 preserves the original de
 | `builtin.security-4688-creator-child.` | WINDOWS_SECURITY 4688 version 2, exact creator and child basenames | LOW / LOW | Installers and authorized automation produce pairs. Creator is optional and historical replay is absent. | Synthetic and prior native 4688 v2 |
 
 Provider notes and examples are in the [process](process.md), [file](file.md), [network](network.md), and [Windows Security](windows-security.md) rule guides.
+
+Prompt 43 measures these 11 patterns at both existing versions using the [labeled quality corpus](../detection-quality.md). See the [false-positive analysis](../detection-false-positive-analysis.md) for ordinary indicator collisions, case semantics, and open collection limitations.

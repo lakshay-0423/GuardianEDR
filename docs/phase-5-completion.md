@@ -21,7 +21,7 @@ The final `node scripts/verify.cjs all` rerun passed 110 checks with exit 0, inc
 
 | Debt | Evidence and operational impact | Priority and next evidence |
 |---|---|---|
-| TD-001 WMI short-lived activity | The held fixture produced a start and a termination. Short-lived fixtures produced 0/3 starts and 0/3 terminations. | High for short-lived detections. Evaluate alternate provider coverage before claiming it. |
+| TD-001 WMI short-lived activity | The original run and the December 20, 2026 Prompt 43-F1 standalone WMI rerun each captured 1/1 held starts and 1/1 held terminations, and 0/3 short-lived starts and 0/3 short-lived terminations. The rerun verified both native subscriptions with fallback off. | High for short-lived detections. Evaluate alternate provider coverage before claiming it. |
 | TD-002 PID reuse | Process IDs and snapshot timing are insufficient as global correlation keys. | High for correlation. Use endpoint and source time and validate stronger identity. |
 | TD-003 watcher overflow | File watcher gaps are possible and historical reconciliation is incomplete. | High for gap recovery. Add bounded reconciliation and injected-error checks. |
 | TD-004 production TLS and proxy | Development verification uses loopback HTTP. | Production gate. Verify the actual certificate and trusted proxy deployment. |

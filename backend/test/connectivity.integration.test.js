@@ -354,16 +354,16 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
       if (securityFixture) {
         const { registerSecurityRule } = require('../src/services/securityDetectionRules');
         securityIndicator = await registerSecurityRule(prisma, {
-          pattern: 'basename', name: 'fixture-native', version: 1, basenames: [`${marker}.exe`],
+          pattern: 'basename', name: 'fixture-native', version: 2, basenames: [`${marker}.exe`],
         });
         await prisma.detectionPolicyRule.create({ data: {
           policyRevisionId: policy.id, ruleId: securityIndicator.ruleId, ruleVersionId: securityIndicator.id,
         } });
         securityPair = await registerSecurityRule(prisma, {
-          pattern: 'creator-child', name: 'fixture-native', version: 1, creator: fixtureCreator, child: `${marker}.exe`,
+          pattern: 'creator-child', name: 'fixture-native', version: 2, creator: fixtureCreator, child: `${marker}.exe`,
         });
         const unrelated = await registerSecurityRule(prisma, {
-          pattern: 'creator-child', name: 'fixture-unrelated', version: 1, creator: `${marker}-unrelated.exe`, child: `${marker}.exe`,
+          pattern: 'creator-child', name: 'fixture-unrelated', version: 2, creator: `${marker}-unrelated.exe`, child: `${marker}.exe`,
         });
         await prisma.detectionPolicyRule.createMany({ data: [securityPair, unrelated].map((item) => ({
           policyRevisionId: policy.id, ruleId: item.ruleId, ruleVersionId: item.id,
@@ -625,12 +625,16 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
         assert.equal(matches.length, 4);
         for (const source of audit) {
           for (const rule of [securityIndicator, securityPair]) {
-            assert.equal(rule.version, 1);
+            assert.equal(rule.version, 2);
             const [match, duplicate] = matches.filter(({ eventId, ruleVersionId }) => eventId === source.id && ruleVersionId === rule.id);
             assert.ok(match);
             assert.equal(duplicate, undefined);
             assert.equal(match.severity, 'LOW');
             assert.equal(match.confidence, 'LOW');
+            assert.equal(match.evidence.evaluation.ruleVersion, 2);
+            assert.equal(match.evidence.evaluation.ruleVersionId, rule.id);
+            assert.equal(match.evidence.explanation.templateVersion, 1);
+            assert.ok(match.evidence.explanation.guidance);
             assert.deepEqual(match.evidence.source, { category: 'WINDOWS_SECURITY', eventType: 'SECURITY_EVENT_OBSERVED',
               provider: 'windows.eventlog.security', eventId: 4688, eventVersion: 2, recordId: source.payload.recordId });
             assert.equal(match.evidence.conditions.find(({ field }) => field === 'processName').observed, source.payload.processName);
@@ -668,6 +672,31 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
       payload.path === renamedPath && payload.previousPath === createdPath));
     assert.ok(files.some(({ eventType, payload }) => eventType === 'FILE_DELETED' &&
       payload.path === renamedPath && payload.fileSizeBytes === null));
+    if (detectionFixture) {
+      const { buildFileRule } = require('../src/services/fileDetectionRules');
+      const { evaluateRule } = require('../src/services/detectionRuleEvaluator');
+      const designs = [
+        [{ pattern: 'created-name', fileName: path.basename(createdPath) }, ['FILE_CREATED'], createdPath],
+        [{ pattern: 'protected-path', path: createdPath }, ['FILE_MODIFIED'], createdPath],
+        [{ pattern: 'protected-path', path: renamedPath }, ['FILE_DELETED'], renamedPath],
+        [{ pattern: 'rename-pair', previousPath: createdPath, path: renamedPath }, ['FILE_RENAMED'], renamedPath],
+      ];
+      for (const [config, types, expectedPath] of designs) {
+        const rule = buildFileRule({ ...config, name: 'fixture-quality', version: 2 });
+        for (const file of files) {
+          const expected = types.includes(file.eventType) && file.payload.path === expectedPath;
+          assert.equal(evaluateRule(file, rule).outcome === 'MATCH', expected);
+        }
+      }
+      const byType = (rows) => Object.fromEntries([...new Set(rows.map((row) => row.eventType))].map((type) =>
+        [type, rows.filter(({ eventType }) => eventType === type).length]));
+      const starts = recovered.filter(({ eventType }) => eventType === 'PROCESS_STARTED');
+      t.diagnostic('Quality coverage persisted ' + JSON.stringify(byType(recovered)) + '; ' +
+        files.length + ' file observations replayed against all three v2 file patterns.');
+      t.diagnostic('Process enrichment among ' + starts.length + ' persisted starts: image path ' +
+        starts.filter(({ payload }) => payload.executablePath != null).length + ', parent name ' +
+        starts.filter(({ payload }) => payload.parentProcessName != null).length + '.');
+    }
     const ownerFiles = await call('/api/events?category=FILE', { bearer: owner.bearer });
     assert.equal(ownerFiles.events.length, files.length);
     assert.ok(ownerFiles.events.every((item) => item.endpointId === endpoint.id && item.payload.path && item.ingestedAt));
@@ -884,6 +913,16 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
       assert.equal(detection.endpointId, endpoint.id);
       assert.equal(detection.evidence.conditions.find(({ field }) => field === 'remoteAddress').observed, '127.0.0.1');
       assert.equal(await prisma.detection.count({ where: { eventId: udp.id } }), 0);
+      if (udp.payload.processName) {
+        const { buildNetworkRule } = require('../src/services/networkDetectionRules');
+        const { evaluateRule } = require('../src/services/detectionRuleEvaluator');
+        const { localAddress: address, localPort, processName } = udp.payload;
+        const config = { name: 'fixture-quality', version: 2, pattern: 'process-binding',
+          address, localPort, processName, protocol: 'UDP', provenance: 'Disposable loopback fixture' };
+        assert.equal(evaluateRule(udp, buildNetworkRule(config)).outcome, 'MATCH');
+        assert.equal(evaluateRule(udp, buildNetworkRule({ ...config, processName: 'unrelated-fixture.exe' })).outcome, 'NO_MATCH');
+        t.diagnostic('Native UDP process binding matched its v2 indicator and rejected an unrelated name.');
+      } else t.diagnostic('Native UDP process name was unavailable for a positive process-binding check.');
       assert.equal(await prisma.alert.count(), 0);
       t.diagnostic('Native loopback rule verification covered IPv4 and IPv6 listeners, held TCP remote match, and UDP nonmatch.');
     }

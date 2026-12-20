@@ -98,6 +98,7 @@ const modes = {
   integration: async () => { buildBackend(); await integration([enrollment, rest, socket]); },
   migrations: async () => { buildBackend(); await integration([enrollment, socket, detection]); },
   detection: async () => { buildBackend(); await integration([detection]); },
+  'detection:quality': () => node('Labeled detection quality', ['--test', 'backend/test/detectionQuality.unit.test.js']),
   'detection:scheduling': async () => { buildBackend(); await integration([detectionScheduling]); },
   browser: async () => { buildBackend(); buildFrontend(); await integration([browser]); },
   connectivity: async () => {
