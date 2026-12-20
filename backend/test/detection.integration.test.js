@@ -3,7 +3,7 @@ const { after, before, test } = require('node:test');
 const { randomUUID } = require('node:crypto');
 const { PrismaClient } = require('@prisma/client');
 const { openFixtures, previousMigrationSchema, prismaMigrate } = require('./disposableDatabase');
-const { historicalAlertFields } = require('./httpFixture');
+const { historicalAlertFields, insertHistoricalAlert } = require('./httpFixture');
 const { prepareBuiltInRule } = require('../src/validations/detectionRule.validation');
 const definition = require('./detectionRule.fixture');
 
@@ -59,9 +59,7 @@ before(async () => {
 
   const historicalEndpoint = await endpoint(upgrade, null);
   const history = await event(upgrade, historicalEndpoint.id);
-  const alert = await upgrade.alert.create({
-    data: alertData(historicalEndpoint.id, history.id), select: historicalAlertFields,
-  });
+  const alert = await insertHistoricalAlert(upgrade, { ...alertData(historicalEndpoint.id, history.id), status: 'RESOLVED', resolvedAt: new Date('2026-01-01T00:00:00Z') });
   prismaMigrate('deploy', upgradeUrl, previousMigrationSchema('20261219110000_owner_detection_policy'));
   const historicalOwner = await owner(upgrade);
   const historicalOwned = await endpoint(upgrade, historicalOwner.id);
@@ -83,14 +81,15 @@ before(async () => {
   const oldDetection = await upgrade.detection.create({ data: { policyRevisionId, endpointId: historicalOwned.id,
     eventId: ownedEvent.id, ruleVersionId: historicalRule.id, severity: 'LOW', confidence: 'LOW',
     evidence: { processId: 1 }, explanationCode: 'fixture' } });
-  const generated = await upgrade.alert.create({ data: { ...alertData(historicalOwned.id, ownedEvent.id), detectionId: oldDetection.id } });
+  const generated = await insertHistoricalAlert(upgrade, { ...alertData(historicalOwned.id, ownedEvent.id), detectionId: oldDetection.id });
   prismaMigrate('deploy', upgradeUrl);
   assert.match(prismaMigrate('status', upgradeUrl), /up to date/i);
   assert.deepEqual(await upgrade.event.findUniqueOrThrow({ where: { id: history.id } }), history);
-  assert.deepEqual(await upgrade.alert.findUniqueOrThrow({ where: { id: alert.id } }), { ...alert, detectionId: null });
+  assert.deepEqual(await upgrade.alert.findUniqueOrThrow({ where: { id: alert.id } }), { ...alert, detectionId: null, statusRevision: 0, statusChangedAt: null });
   assert.deepEqual(await upgrade.detectionJob.findUnique({ where: { id: oldJob.id } }), oldJob);
   assert.deepEqual(await upgrade.detection.findUnique({ where: { id: oldDetection.id } }), oldDetection);
-  assert.deepEqual(await upgrade.alert.findUnique({ where: { id: generated.id } }), generated);
+  assert.deepEqual(await upgrade.alert.findUnique({ where: { id: generated.id } }), { ...generated, statusRevision: 0, statusChangedAt: null });
+  assert.equal(await upgrade.alertStatusTransition.count(), 0);
   assert.deepEqual(await upgrade.detectionRuleVersion.findUnique({ where: { id: historicalRule.id } }), historicalRule);
   assert.deepEqual(await upgrade.detectionRuleVersion.findUnique({ where: { id: v2.id } }), v2);
   assert.equal((await upgrade.detectionPolicyActivation.findUnique({ where: { key: 'global' } })).policyRevisionId, policyRevisionId);
@@ -98,7 +97,7 @@ before(async () => {
   const a = await endpoint(inconsistent, null);
   const b = await endpoint(inconsistent, null);
   const wrong = await event(inconsistent, b.id);
-  const mismatch = await inconsistent.alert.create({ data: alertData(a.id, wrong.id), select: historicalAlertFields });
+  const mismatch = await insertHistoricalAlert(inconsistent, alertData(a.id, wrong.id));
   assert.throws(() => prismaMigrate('deploy', inconsistentUrl), /Fixture migration deploy failed/);
   assert.deepEqual(await inconsistent.alert.findUniqueOrThrow({
     where: { id: mismatch.id }, select: historicalAlertFields,

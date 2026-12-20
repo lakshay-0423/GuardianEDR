@@ -335,3 +335,97 @@ test('owned agents retain compatible authentication and R2 reads preserve histor
   assert.equal(response.body.data.endpoint.id, a.online.id);
   assert.deepEqual(await snapshot(), beforeAudit);
 });
+
+test('Alert lifecycle enforces the complete transition matrix and keeps history immutable', async () => {
+  const allowed = { OPEN: ['ACKNOWLEDGED', 'RESOLVED', 'DISMISSED'],
+    ACKNOWLEDGED: ['RESOLVED', 'DISMISSED'], RESOLVED: ['OPEN'], DISMISSED: [] };
+  for (const [previousStatus, permitted] of Object.entries(allowed)) {
+    for (const status of Object.keys(allowed)) {
+      const alert = await addAlert(a.online, previousStatus, 'HIGH', a.events[0].id);
+      const path = '/api/alerts/' + alert.id + '/status';
+      const json = { status, expectedRevision: 0, requestId: randomUUID(), reason: ' synthetic review ' };
+      const before = await get(a, '/api/alerts/' + alert.id);
+      assert.equal(before.body.data.statusChangedAt, null);
+      assert.deepEqual(before.body.data.allowedTransitions, permitted);
+      const result = await request(path, { bearer: a.accessToken, method: 'PATCH', json });
+      if (!permitted.includes(status)) {
+        assert.equal(result.status, 409, previousStatus + ' to ' + status);
+        assert.deepEqual(await database.alert.findUniqueOrThrow({ where: { id: alert.id } }), alert);
+        assert.equal(await database.alertStatusTransition.count({ where: { alertId: alert.id } }), 0);
+        continue;
+      }
+      assert.equal(result.status, 200, previousStatus + ' to ' + status);
+      assert.equal(result.cache, 'no-store');
+      const changed = result.body.data.alert;
+      assert.equal(changed.status, status);
+      assert.equal(changed.statusRevision, 1);
+      assert.ok(Date.parse(changed.statusChangedAt) >= +alert.createdAt);
+      assert.equal(changed.resolvedAt, status === 'RESOLVED' ? changed.statusChangedAt : null);
+      const history = await database.alertStatusTransition.findFirstOrThrow({ where: { alertId: alert.id } });
+      assert.equal(history.ownerId, a.id);
+      assert.equal(history.actorId, a.id);
+      assert.equal(history.reason, 'synthetic review');
+      assert.equal(history.previousStatus, previousStatus);
+      assert.equal(history.status, status);
+      assert.equal(history.changedAt.toISOString(), changed.statusChangedAt);
+      await assert.rejects(database.alertStatusTransition.update({ where: { id: history.id }, data: { reason: 'rewrite' } }));
+      await assert.rejects(database.alertStatusTransition.delete({ where: { id: history.id } }));
+      const read = await get(a, '/api/alerts/' + alert.id);
+      assert.equal(read.body.data.severity, alert.severity);
+      assert.equal(read.body.data.sourceEvent.id, a.events[0].id);
+      assert.equal(JSON.stringify(read.body).includes('synthetic review'), false);
+    }
+  }
+});
+
+test('Alert status fences concurrent writes, stale revisions, and replay', async () => {
+  const alert = await addAlert(a.online, 'OPEN', 'LOW');
+  const path = '/api/alerts/' + alert.id + '/status';
+  const patch = (json) => request(path, { bearer: a.accessToken, method: 'PATCH', json });
+  const one = { status: 'ACKNOWLEDGED', expectedRevision: 0, requestId: randomUUID() };
+  const two = { status: 'RESOLVED', expectedRevision: 0, requestId: randomUUID() };
+  const results = await Promise.all([patch(one), patch(two)]);
+  assert.deepEqual(results.map((row) => row.status).sort(), [200, 409]);
+  const accepted = results[0].status === 200 ? one : two;
+  const retry = await patch(accepted);
+  assert.equal(retry.status, 200);
+  assert.equal(retry.body.data.replayed, true);
+  const next = accepted.status === 'RESOLVED' ? 'OPEN' : 'RESOLVED';
+  assert.equal((await patch({ status: next, expectedRevision: 1, requestId: randomUUID() })).status, 200);
+  const oldRetry = await patch(accepted);
+  assert.equal(oldRetry.body.data.replayed, true);
+  assert.equal(oldRetry.body.data.alert.statusRevision, 2);
+  assert.equal(oldRetry.body.data.alert.status, next);
+  assert.equal((await patch({ ...accepted, reason: 'different' })).status, 409);
+  assert.equal((await patch({ ...one, requestId: randomUUID() })).status, 409);
+  assert.equal(await database.alertStatusTransition.count({ where: { alertId: alert.id } }), 2);
+});
+
+test('Alert lifecycle fails closed for hidden Alerts and rolls back if audit persistence fails', async () => {
+  const [own, foreign, ownerless] = await Promise.all([
+    addAlert(a.online, 'OPEN', 'LOW'), addAlert(b.online, 'OPEN', 'LOW'), addAlert(legacy, 'OPEN', 'LOW'),
+  ]);
+  const payload = { status: 'RESOLVED', expectedRevision: 0, requestId: randomUUID() };
+  const patch = (id, bearer, json = payload) => request('/api/alerts/' + id + '/status', { method: 'PATCH', bearer, json });
+  const absent = await patch(randomUUID(), a.accessToken);
+  assert.equal(absent.status, 404);
+  assert.deepEqual(await patch(foreign.id, a.accessToken), absent);
+  assert.deepEqual(await patch(ownerless.id, a.accessToken), absent);
+  assert.equal((await patch(own.id, agentToken)).status, 401);
+  for (const forged of [{ ownerId: a.id }, { actorId: b.id }, { expectedRevision: '0' }, { reason: 'x'.repeat(501) }]) {
+    assert.equal((await patch(own.id, a.accessToken, { ...payload, ...forged })).status, 400);
+  }
+  await database.$executeRaw`CREATE FUNCTION fixture_lifecycle_reject() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN RAISE EXCEPTION 'Synthetic lifecycle audit rejection'; END $$`;
+  await database.$executeRaw`CREATE TRIGGER fixture_lifecycle_reject BEFORE INSERT ON "AlertStatusTransition"
+    FOR EACH ROW EXECUTE FUNCTION fixture_lifecycle_reject()`;
+  try {
+    assert.equal((await patch(own.id, a.accessToken)).status, 500);
+    assert.deepEqual(await database.alert.findUniqueOrThrow({ where: { id: own.id } }), own);
+    assert.equal(await database.alertStatusTransition.count({ where: { alertId: own.id } }), 0);
+  } finally {
+    await database.$executeRaw`DROP TRIGGER fixture_lifecycle_reject ON "AlertStatusTransition"`;
+    await database.$executeRaw`DROP FUNCTION fixture_lifecycle_reject()`;
+  }
+  assert.equal((await patch(own.id, a.accessToken)).status, 200);
+});

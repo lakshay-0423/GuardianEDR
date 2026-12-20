@@ -1,6 +1,7 @@
 const http = require('node:http');
 const { once } = require('node:events');
 const { randomUUID } = require('node:crypto');
+const { Prisma } = require('@prisma/client');
 
 const loopbackServer = async (handler) => {
   const server = http.createServer(handler);
@@ -53,4 +54,20 @@ const historicalAlertFields = Object.fromEntries([
   'detectedAt', 'resolvedAt', 'createdAt', 'updatedAt',
 ].map((key) => [key, true]));
 
-module.exports = { closeHttp, configureFixture, historicalAlertFields, historicalEventFields, insertHistoricalEndpoint, issueAgentFixture, loopbackServer };
+const insertHistoricalAlert = async (db, {
+  endpointId, sourceEventId, type, title, severity, status = 'OPEN', resolvedAt = null, detectionId,
+}) => {
+  const id = randomUUID();
+  const detectionColumn = detectionId ? Prisma.sql`, "detectionId"` : Prisma.empty;
+  const detectionValue = detectionId ? Prisma.sql`, ${detectionId}::uuid` : Prisma.empty;
+  await db.$executeRaw`
+    INSERT INTO "Alert" ("id", "endpointId", "sourceEventId", "type", "title", "severity", "status", "resolvedAt", "updatedAt"${detectionColumn})
+    VALUES (${id}::uuid, ${endpointId}::uuid, ${sourceEventId}::uuid, ${type}, ${title},
+      ${severity}::"AlertSeverity", ${status}::"AlertStatus", ${resolvedAt}::timestamptz, now()${detectionValue})
+  `;
+  return db.alert.findUniqueOrThrow({
+    where: { id }, select: { ...historicalAlertFields, ...(detectionId && { detectionId: true }) },
+  });
+};
+
+module.exports = { closeHttp, configureFixture, historicalAlertFields, historicalEventFields, insertHistoricalAlert, insertHistoricalEndpoint, issueAgentFixture, loopbackServer };

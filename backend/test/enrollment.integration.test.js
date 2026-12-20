@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const { once } = require('node:events');
-const { closeHttp, historicalAlertFields, historicalEventFields, insertHistoricalEndpoint, issueAgentFixture, loopbackServer } = require('./httpFixture');
+const { closeHttp, historicalEventFields, insertHistoricalEndpoint, issueAgentFixture, loopbackServer, insertHistoricalAlert } = require('./httpFixture');
 const { after, before, test } = require('node:test');
 const { PrismaClient } = require('@prisma/client');
 const jwt = require('jsonwebtoken');
@@ -95,10 +95,7 @@ before(async () => {
     data: { endpointId: endpoint.id, eventType: 'PROCESS_STARTED', payload: { processId: 1 } },
     select: historicalEventFields,
   });
-  const alert = await upgrade.alert.create({
-    data: { endpointId: endpoint.id, sourceEventId: savedEvent.id, type: 'fixture', title: 'Fixture', severity: 'LOW' },
-    select: historicalAlertFields,
-  });
+  const alert = await insertHistoricalAlert(upgrade, { endpointId: endpoint.id, sourceEventId: savedEvent.id, type: 'fixture', title: 'Fixture', severity: 'LOW' });
   const refresh = await upgrade.refreshToken.create({
     data: { userId: owner.id, tokenHash: 'fixture', expiresAt: new Date(Date.now() + 60000) },
     select: { id: true, userId: true, tokenHash: true, expiresAt: true, revokedAt: true, createdAt: true },
@@ -144,7 +141,7 @@ test('populated upgrade preserves both endpoint identities and related historica
   for (const [model, original] of [
     [upgrade.user, legacy.owner], [upgrade.endpoint, legacy.endpoint], [upgrade.endpoint, legacy.ownedEndpoint],
     [upgrade.event, { ...legacy.savedEvent, producerEventId: null, schemaVersion: null, category: null, source: null }],
-    [upgrade.alert, { ...legacy.alert, detectionId: null }], [upgrade.refreshToken, legacy.refresh],
+    [upgrade.alert, { ...legacy.alert, detectionId: null, statusRevision: 0, statusChangedAt: null }], [upgrade.refreshToken, legacy.refresh],
   ]) {
     const select = model === upgrade.endpoint ? historicalEndpointFields : undefined;
     assert.deepEqual(await model.findUniqueOrThrow({ where: { id: original.id }, select }), original);

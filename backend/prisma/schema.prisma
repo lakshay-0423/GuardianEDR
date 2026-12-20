@@ -52,6 +52,8 @@ model User {
   detectionPolicies DetectionPolicyRevision[]
   detectionActivation OwnerDetectionActivation?
   detectionAudit DetectionConfigurationAudit[]
+  ownedAlertTransitions AlertStatusTransition[] @relation("AlertTransitionOwner")
+  performedAlertTransitions AlertStatusTransition[] @relation("AlertTransitionActor")
 
   @@index([createdAt])
 }
@@ -137,6 +139,9 @@ model Alert {
   description   String?       @db.Text
   severity      AlertSeverity
   status        AlertStatus   @default(OPEN)
+  statusRevision Int           @default(0)
+  statusChangedAt DateTime?    @db.Timestamptz(3)
+  statusTransitions AlertStatusTransition[]
   detectedAt    DateTime      @default(now()) @db.Timestamptz(3)
   resolvedAt    DateTime?     @db.Timestamptz(3)
   createdAt     DateTime      @default(now()) @db.Timestamptz(3)
@@ -148,6 +153,25 @@ model Alert {
   @@index([endpointId, status, detectedAt])
   @@index([status, severity, detectedAt])
   @@index([sourceEventId])
+}
+
+model AlertStatusTransition {
+  id             String      @id @default(uuid()) @db.Uuid
+  alertId        String      @db.Uuid
+  ownerId        String      @db.Uuid
+  actorId        String      @db.Uuid
+  requestId      String      @db.Uuid
+  revision       Int
+  previousStatus AlertStatus
+  status         AlertStatus
+  changedAt      DateTime    @db.Timestamptz(3)
+  reason         String?     @db.VarChar(500)
+  alert          Alert       @relation(fields: [alertId], references: [id], onDelete: Restrict)
+  owner          User        @relation("AlertTransitionOwner", fields: [ownerId], references: [id], onDelete: Restrict)
+  actor          User        @relation("AlertTransitionActor", fields: [actorId], references: [id], onDelete: Restrict)
+
+  @@unique([alertId, requestId])
+  @@unique([alertId, revision])
 }
 
 model Event {

@@ -1,3 +1,4 @@
+const { lifecycle } = require('./alertLifecycle.service');
 const prisma = require('../config/prisma');
 const { publish } = require('../websocket/publications');
 const logger = require('../config/logger');
@@ -64,9 +65,9 @@ const listAlerts = async (userId, filters) => {
 const getAlert = async (userId, id) => {
   const row = await prisma.alert.findFirst({
     where: { id, endpoint: { is: getDashboardEndpointFilter(userId) } },
-    select: { ...summary, description: true, resolvedAt: true, detection: { select: detectionDetail } },
+    select: { ...summary, description: true, resolvedAt: true, statusRevision: true, statusChangedAt: true, detection: { select: detectionDetail } },
   });
-  return row ? projectAlert(row) : null;
+  return row ? lifecycle(projectAlert(row)) : null;
 };
 
 module.exports = { createAlert, notifyAlerts, materializeAlerts, listAlerts, getAlert };

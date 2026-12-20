@@ -72,7 +72,7 @@ const DashboardPage = () => {
     return () => queue.stop();
   }, []);
   const onNotification = useCallback(({ type }) => {
-    if (type === 'alert.created' || type === 'detection.changed') refreshFindings.current?.request();
+    if (type === 'alert.created' || type === 'alert.status_changed' || type === 'detection.changed') refreshFindings.current?.request();
     if (type !== 'detection.changed') reconcile();
   }, [reconcile]);
   const onReconnect = useCallback(() => { reconcile(); refreshFindings.current?.request(); }, [reconcile]);

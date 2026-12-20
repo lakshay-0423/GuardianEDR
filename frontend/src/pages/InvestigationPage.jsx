@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import AlertLifecycle from '../components/AlertLifecycle';
 import { apiRequest } from '../api/client';
 import useAuth from '../auth/useAuth';
 import DashboardLayout from '../components/DashboardLayout';
@@ -34,23 +35,35 @@ const displayFilters = (fields, defaults = {}) => fields.map(([name, label, opti
   </label>
 ));
 
-const Resource = ({ resource, id, children }) => {
+const Resource = ({ resource, id, refreshVersion, children }) => {
   const [result, setResult] = useState(null);
-  useEffect(() => {
+  const active = useRef(null);
+  const refresh = useCallback(async () => {
+    active.current?.abort();
     const controller = new AbortController();
-    apiRequest(`/api/${resource}/${encodeURIComponent(id)}`, { signal: controller.signal })
-      .then(({ data }) => { if (!controller.signal.aborted) setResult({ data }); })
-      .catch(() => { if (!controller.signal.aborted) setResult({ error: 'This record could not be opened.' }); });
-    return () => controller.abort();
+    active.current = controller;
+    try {
+      const { data } = await apiRequest(`/api/${resource}/${encodeURIComponent(id)}`, { signal: controller.signal });
+      if (!controller.signal.aborted) setResult((current) =>
+        (current?.data?.statusRevision ?? 0) > (data.statusRevision ?? 0) ? current : { data });
+    } catch {
+      if (!controller.signal.aborted) setResult({ error: 'This record could not be opened.' });
+    }
   }, [resource, id]);
+  useEffect(() => {
+    void refresh();
+    return () => active.current?.abort();
+  }, [refresh, refreshVersion]);
+  const patch = (data) => setResult((current) => current?.data && current.data.statusRevision <= data.statusRevision
+    ? { data: { ...current.data, ...data } } : current);
   if (!result) return <LoadingState label="Loading details" />;
   if (result.error) return <p role="alert">{result.error}</p>;
-  return children(result.data);
+  return children(result.data, { patch, refresh });
 };
 
-const FindingDetails = ({ kind, id }) => {
+const FindingDetails = ({ kind, id, refreshVersion, onUpdated }) => {
   const isAlert = kind === 'alerts';
-  return <Resource resource={kind} id={id}>{(row) => {
+  return <Resource resource={kind} id={id} refreshVersion={refreshVersion}>{(row, { patch, refresh }) => {
     const detection = isAlert ? row.detection : row;
     const event = isAlert ? row.sourceEvent : row.event;
     const endpoint = isAlert ? row.endpoint : event.endpoint;
@@ -58,7 +71,8 @@ const FindingDetails = ({ kind, id }) => {
       <h2>{isAlert ? row.title : detection.policyRule.ruleVersion.title}</h2>
       {isAlert && <>
         <p>{row.description}</p>
-        <Facts values={ [['Alert ID', row.id], ['Severity', row.severity], ['Status', row.status]] } />
+        <Facts values={ [['Alert ID', row.id], ['Severity', row.severity]] } />
+        <AlertLifecycle alert={row} patch={patch} refresh={refresh} onUpdated={onUpdated} />
       </>}
       <Facts values={ [['Category', event?.category], ['Event type', event?.eventType], ['Source', event?.source]] } />
       <Timeline event={event} detection={detection} alert={isAlert ? row : null} />
@@ -107,11 +121,12 @@ const FindingList = ({ kind }) => {
   const [result, setResult] = useState(null);
   const [error, setError] = useState('');
   const [selected, setSelected] = useState(null);
+  const [detailVersion, setDetailVersion] = useState(0);
   const form = useRef(null);
   const refresh = useRef(null);
   const reconcile = useCallback(() => refresh.current?.request(), []);
   const onEvent = useCallback((event) => {
-    if (event.type === 'alert.created' || (!isAlert && event.type === 'detection.changed')) reconcile();
+    if (event.type === 'alert.created' || event.type === 'alert.status_changed' || (!isAlert && event.type === 'detection.changed')) reconcile();
   }, [isAlert, reconcile]);
   const connectionStatus = useDashboardSocket(onEvent, reconcile);
 
@@ -120,7 +135,7 @@ const FindingList = ({ kind }) => {
     const queue = createRefreshQueue(async () => {
       try {
         const { data } = await apiRequest(`/api/${kind}?page=${page}&${filters}`, { signal: controller.signal });
-        if (!controller.signal.aborted) { setResult(data); setError(''); }
+        if (!controller.signal.aborted) { setResult(data); setError(''); setDetailVersion((version) => version + 1); }
       } catch (failure) {
         if (!controller.signal.aborted) setError(failure.status === 400 ? 'Check the filter values and time ranges.' : 'Unable to load findings.');
       }
@@ -185,8 +200,24 @@ const FindingList = ({ kind }) => {
         {page === 1000 && result.pagination.totalPages > page && <p>Refine filters to reach older results.</p>}
       </nav>}
     </section>
-    {selected && <FindingDetails kind={kind} id={selected} key={selected} />}
+    {selected && <FindingDetails kind={kind} id={selected} refreshVersion={detailVersion} onUpdated={reconcile} key={selected} />}
   </DashboardLayout>;
+};
+
+const LinkedFinding = ({ kind, id }) => {
+  const [version, setVersion] = useState(0);
+  const refresh = useRef(null);
+  useEffect(() => {
+    const queue = createRefreshQueue(async () => setVersion((previous) => previous + 1), 500);
+    refresh.current = queue;
+    return () => queue.stop();
+  }, []);
+  const reconcile = useCallback(() => refresh.current?.request(), []);
+  const onEvent = useCallback((event) => {
+    if (event.type === 'alert.status_changed' && kind === 'alerts') reconcile();
+  }, [kind, reconcile]);
+  useDashboardSocket(onEvent, reconcile);
+  return <FindingDetails kind={kind} id={id} refreshVersion={version} />;
 };
 
 const InvestigationPage = ({ kind, id }) => {
@@ -195,7 +226,7 @@ const InvestigationPage = ({ kind, id }) => {
   const context = kind === 'events' || kind === 'endpoints';
   return <DashboardLayout title="Investigation" user={user} onLogout={logout}>
     <div className="investigation-links"><a href="/detections">Detections</a><a href="/alerts">Alerts</a></div>
-    {context ? <Context kind={kind} id={id} /> : <FindingDetails kind={kind} id={id} />}
+    {context ? <Context kind={kind} id={id} /> : <LinkedFinding kind={kind} id={id} />}
   </DashboardLayout>;
 };
 

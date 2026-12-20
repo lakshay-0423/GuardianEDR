@@ -73,6 +73,7 @@ test('Chromium verifies session isolation, live notifications, and four-family d
     await ctx.addInitScript(() => {
       window.fixtureSockets = [];
       window.fixtureAlertHints = 0;
+      window.fixtureStatusHints = [];
       const Native = window.WebSocket;
       window.WebSocket = class extends Native {
         constructor(...args) {
@@ -80,6 +81,9 @@ test('Chromium verifies session isolation, live notifications, and four-family d
           window.fixtureSockets.push(this);
           this.addEventListener('message', ({ data }) => {
             if (typeof data === 'string' && JSON.parse(data).type === 'alert.created') window.fixtureAlertHints++;
+            if (typeof data === 'string' && JSON.parse(data).type === 'alert.status_changed') {
+              window.fixtureStatusHints.push(JSON.parse(data));
+            }
           });
         }
       };
@@ -356,7 +360,36 @@ test('Chromium verifies session isolation, live notifications, and four-family d
   await pa.getByRole('link', { name: 'Open endpoint fixture-host-a' }).click();
   await pa.getByRole('region', { name: 'Endpoint context' }).getByText('fixture-host-a', { exact: true }).waitFor();
   await pa.getByRole('link', { name: 'Alerts', exact: true }).first().click();
-  const original = await prisma.alert.update({ where: { id: processAlert.id }, data: { status: 'RESOLVED' } });
+  await pa.getByText('Realtime connected', { exact: true }).waitFor();
+  await pa.getByRole('button', { name: title }).click();
+  const panel = pa.getByRole('region', { name: 'Alert lifecycle' });
+  await panel.getByRole('button', { name: 'Acknowledge' }).click();
+  await panel.getByText('ACKNOWLEDGED', { exact: true }).waitFor();
+  await pa.waitForFunction(() => window.fixtureStatusHints.length > 0);
+  const hints = await pa.evaluate(() => window.fixtureStatusHints);
+  assert.deepEqual(Object.keys(hints[0]).sort(), ['endpointId', 'occurredAt', 'type']);
+  assert.equal(await pb.evaluate(() => window.fixtureStatusHints.length), 0);
+  assert.equal(await panel.getByRole('button', { name: 'Acknowledge' }).count(), 0);
+  await pa.reload();
+  await pa.getByRole('button', { name: title }).click();
+  await panel.getByText('ACKNOWLEDGED', { exact: true }).waitFor();
+  const updatePath = `/api/alerts/${processAlert.id}/status`;
+  await pa.route('**' + updatePath, async (route) => {
+    const response = await fetch(base + updatePath, { method: 'PATCH',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${a.tokens.accessToken}` },
+      body: JSON.stringify({ status: 'RESOLVED', expectedRevision: 1, requestId: randomUUID() }),
+    });
+    assert.equal(response.status, 200);
+    await route.continue();
+  }, { times: 1 });
+  await panel.getByRole('button', { name: 'Resolve' }).click();
+  await panel.getByRole('alert').getByText(/Review the refreshed status/).waitFor();
+  await panel.getByText('RESOLVED', { exact: true }).waitFor();
+  assert.equal(await panel.getByRole('button', { name: 'Resolve' }).count(), 0);
+  await pb.goto(`${base}/alerts/${processAlert.id}`);
+  await pb.getByText('This record could not be opened.').waitFor();
+  assert.equal(await pb.getByRole('region', { name: 'Alert lifecycle' }).count(), 0);
+  const original = await prisma.alert.findUniqueOrThrow({ where: { id: processAlert.id } });
   const index = jobs.findIndex(({ eventId }) => eventId === processAlert.sourceEventId);
   const beforeVersionUpdate = await (await get(a, `/api/alerts/${original.id}`)).json();
   await registerBuiltInRule(prisma, { ...rules.ruleFor(wires[0]), key: 'builtin.alert-fixture.process',
