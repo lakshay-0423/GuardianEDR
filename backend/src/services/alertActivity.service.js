@@ -15,15 +15,16 @@ const getAlertActivity = (ownerId, alertId, { type, limit, before }) =>
       tx.alertStatusTransition.count({ where }),
       tx.alertStatusTransition.findFirst({ where: { ...owned, type: 'ALERT_CREATED' }, select: { id: true } }),
       tx.alertStatusTransition.findMany({
-        where: { ...where, ...(before !== undefined && { revision: { lt: before } }) },
-        orderBy: { revision: 'desc' }, take: limit + 1,
+        where: { ...where, ...(before !== undefined && { sequence: { lt: before } }) },
+        orderBy: { sequence: 'desc' }, take: limit + 1,
         select: { id: true, type: true, actorType: true, actorId: true, changedAt: true, revision: true,
-          previousStatus: true, status: true, reason: true, requestId: true },
+          previousStatus: true, status: true, reason: true, requestId: true, sequence: true, noteId: true,
+          disposition: true, previousDisposition: true },
       }),
     ]);
     const entries = rows.slice(0, limit);
     return { entries, creationRecorded: Boolean(creationRecorded), total,
-      nextBefore: rows.length > limit ? entries.at(-1).revision : null };
+      nextBefore: rows.length > limit ? entries.at(-1).sequence : null };
   }, { isolationLevel: 'RepeatableRead' });
 
 module.exports = { getAlertActivity };

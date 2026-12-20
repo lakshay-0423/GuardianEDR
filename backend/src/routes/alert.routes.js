@@ -1,5 +1,5 @@
 const { z } = require('zod');
-const { AlertActivityType, AlertStatus } = require('@prisma/client');
+const { AlertActivityType, AlertStatus, AlertDisposition } = require('@prisma/client');
 const express = require('express');
 const authenticate = require('../middleware/authenticate');
 const validateBody = require('../middleware/validate');
@@ -10,16 +10,27 @@ const { listAlerts, getAlert } = require('../services/alert.service');
 
 const { transitionAlert } = require('../services/alertLifecycle.service');
 const { getAlertActivity } = require('../services/alertActivity.service');
-const activityQuery = z.strictObject({
-  type: z.enum(AlertActivityType).optional(),
+const { listNotes, addNote, changeDisposition } = require('../services/alertTriage.service');
+const cursor = {
   limit: z.string().regex(/^[1-9]\d?$/).transform(Number).pipe(z.number().max(50)).default(20),
   before: z.string().regex(/^[1-9]\d{0,9}$/).transform(Number).pipe(z.number().max(2147483647)).optional(),
+};
+const activityQuery = z.strictObject({ ...cursor, type: z.enum(AlertActivityType).optional() });
+const notesQuery = z.strictObject(cursor);
+const reason = z.string().max(500).trim().min(1).refine((value) => !/[\u0000-\u001f\u007f]/.test(value));
+const expectedRevision = z.number().int().min(0).max(2147483646);
+const note = z.strictObject({
+  requestId: z.uuid(),
+  text: z.string().max(2000).trim().min(1).refine((value) => !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(value)),
+});
+const disposition = z.strictObject({
+  disposition: z.enum(AlertDisposition), expectedRevision, requestId: z.uuid(), reason,
 });
 const transition = z.strictObject({
   status: z.enum(AlertStatus),
-  expectedRevision: z.number().int().min(0).max(2147483646),
+  expectedRevision,
   requestId: z.uuid(),
-  reason: z.string().max(500).trim().min(1).refine((value) => !/[\u0000-\u001f\u007f]/.test(value)).optional(),
+  reason: reason.optional(),
 });
 
 const { alertFilters, idParams } = require('../validations/investigation.validation');
@@ -41,6 +52,17 @@ router.get('/:id/activity', validateParams(idParams), validateQuery(activityQuer
 
 router.patch('/:id/status', validateParams(idParams), validateBody(transition), asyncHandler(async (req, res) => {
   res.json({ success: true, data: await transitionAlert(req.auth.userId, req.params.id, req.body) });
+}));
+
+router.get('/:id/notes', validateParams(idParams), validateQuery(notesQuery), asyncHandler(async (req, res) => {
+  res.json({ success: true, data: await listNotes(req.auth.userId, req.params.id, req.validatedQuery) });
+}));
+router.post('/:id/notes', validateParams(idParams), validateBody(note), asyncHandler(async (req, res) => {
+  const data = await addNote(req.auth.userId, req.params.id, req.body);
+  res.status(data.replayed ? 200 : 201).json({ success: true, data });
+}));
+router.patch('/:id/disposition', validateParams(idParams), validateBody(disposition), asyncHandler(async (req, res) => {
+  res.json({ success: true, data: await changeDisposition(req.auth.userId, req.params.id, req.body) });
 }));
 
 module.exports = router;

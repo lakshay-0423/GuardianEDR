@@ -477,3 +477,83 @@ test('Alert activity preserves owner scope, validates query bounds, and paginate
   await assert.rejects(database.alertStatusTransition.update({ where: { id: next.entries[0].id }, data: { reason: 'rewrite' } }));
   await assert.rejects(database.$executeRaw`TRUNCATE TABLE "AlertStatusTransition"`);
 });
+
+test('Analyst notes and disposition are scoped, idempotent, atomic, and independent of lifecycle', async () => {
+  const [own, foreign, ownerless] = await Promise.all([
+    addAlert(a.online, 'OPEN', 'HIGH', a.events[0].id), addAlert(b.online, 'OPEN', 'LOW'), addAlert(legacy, 'OPEN', 'LOW'),
+  ]);
+  const path = (id, type) => '/api/alerts/' + id + '/' + type;
+  const note = { requestId: randomUUID(), text: 'fixture analyst note' };
+  const assessment = { requestId: randomUUID(), disposition: 'SUSPICIOUS', expectedRevision: 0, reason: 'fixture review' };
+  const write = (id, type, json, bearer = a.accessToken) => request(path(id, type), {
+    bearer, method: type === 'notes' ? 'POST' : 'PATCH', json,
+  });
+  for (const id of [foreign.id, ownerless.id, randomUUID()]) {
+    assert.equal((await get(a, path(id, 'notes'))).status, 404);
+    assert.equal((await write(id, 'notes', note)).status, 404);
+    assert.equal((await write(id, 'disposition', assessment)).status, 404);
+  }
+  assert.equal((await request(path(own.id, 'notes'), { bearer: agentToken })).status, 401);
+  assert.equal((await write(own.id, 'notes', note, agentToken)).status, 401);
+  assert.equal((await write(own.id, 'disposition', assessment, agentToken)).status, 401);
+  for (const fields of [{ authorId: b.id }, { ownerId: b.id }, { text: 'x'.repeat(2001) }, { text: '   ' }]) {
+    assert.equal((await write(own.id, 'notes', { ...note, ...fields })).status, 400);
+  }
+  for (const fields of [{ actorId: b.id }, { ownerId: b.id }, { disposition: 'MALICIOUS' }, { reason: ' ' }, { reason: 'x'.repeat(501) }]) {
+    assert.equal((await write(own.id, 'disposition', { ...assessment, ...fields })).status, 400);
+  }
+  const duplicateNotes = await Promise.all([write(own.id, 'notes', note), write(own.id, 'notes', note)]);
+  assert.deepEqual(duplicateNotes.map((row) => row.status).sort(), [200, 201]);
+  const saved = duplicateNotes[0].body.data.note;
+  assert.equal(duplicateNotes[1].body.data.note.id, saved.id);
+  assert.equal(saved.authorId, a.id);
+  assert.equal((await write(own.id, 'notes', { ...note, text: 'changed' })).status, 409);
+  await assert.rejects(database.alertNote.update({ where: { id: saved.id }, data: { text: 'rewrite' } }));
+  await assert.rejects(database.alertNote.delete({ where: { id: saved.id } }));
+  assert.equal((await write(own.id, 'notes', { requestId: randomUUID(), text: 'later note' })).status, 201);
+  const page = (await get(a, path(own.id, 'notes') + '?limit=1')).body.data;
+  assert.equal(page.entries[0].text, 'later note');
+  const older = (await get(a, path(own.id, 'notes') + '?limit=1&before=' + page.nextBefore)).body.data;
+  assert.equal(older.entries[0].id, saved.id);
+  assert.equal(older.nextBefore, null);
+  const other = { ...assessment, requestId: randomUUID(), disposition: 'INCONCLUSIVE' };
+  const submissions = await Promise.all([write(own.id, 'disposition', assessment), write(own.id, 'disposition', other)]);
+  assert.deepEqual(submissions.map((row) => row.status).sort(), [200, 409]);
+  const winner = submissions[0].status === 200 ? assessment : other;
+  assert.equal((await write(own.id, 'disposition', winner)).body.data.replayed, true);
+  assert.equal((await write(own.id, 'disposition', { ...winner, reason: 'changed' })).status, 409);
+  const transition = await request(path(own.id, 'status'), {
+    bearer: a.accessToken, method: 'PATCH', json: { status: 'ACKNOWLEDGED', expectedRevision: 0, requestId: randomUUID() },
+  });
+  assert.equal(transition.status, 200);
+  const activity = (await get(a, path(own.id, 'activity'))).body.data.entries;
+  assert.deepEqual(activity.map((entry) => entry.type), ['STATUS_CHANGED', 'DISPOSITION_CHANGED', 'NOTE_ADDED', 'NOTE_ADDED', 'ALERT_CREATED']);
+  assert.equal(activity.find((entry) => entry.noteId === saved.id).reason, null);
+  assert.equal(JSON.stringify(activity).includes(note.text), false);
+  assert.equal(activity[1].previousDisposition, 'UNREVIEWED');
+  assert.equal(activity[1].disposition, winner.disposition);
+  const detail = (await get(a, '/api/alerts/' + own.id)).body.data;
+  assert.equal(detail.status, 'ACKNOWLEDGED');
+  assert.equal(detail.statusRevision, 1);
+  assert.equal(detail.disposition, winner.disposition);
+  assert.equal(detail.dispositionRevision, 1);
+  assert.equal(detail.severity, own.severity);
+  assert.equal(detail.sourceEvent.id, own.sourceEventId);
+
+  await database.$executeRaw`CREATE FUNCTION fixture_reject_triage() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN RAISE EXCEPTION 'Synthetic triage audit rejection'; END $$`;
+  await database.$executeRaw`CREATE TRIGGER fixture_reject_triage BEFORE INSERT ON "AlertStatusTransition"
+    FOR EACH ROW EXECUTE FUNCTION fixture_reject_triage()`;
+  try {
+    assert.equal((await write(own.id, 'notes', { requestId: randomUUID(), text: 'rolled back' })).status, 500);
+    assert.equal((await write(own.id, 'disposition', {
+      ...assessment, requestId: randomUUID(), expectedRevision: 1, disposition: 'FALSE_POSITIVE',
+    })).status, 500);
+    assert.equal(await database.alertNote.count({ where: { alertId: own.id } }), 2);
+    assert.equal((await get(a, '/api/alerts/' + own.id)).body.data.disposition, winner.disposition);
+    assert.equal((await get(a, path(own.id, 'activity'))).body.data.total, 5);
+  } finally {
+    await database.$executeRaw`DROP TRIGGER fixture_reject_triage ON "AlertStatusTransition"`;
+    await database.$executeRaw`DROP FUNCTION fixture_reject_triage()`;
+  }
+});

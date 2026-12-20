@@ -3,7 +3,7 @@ const prisma = require('../config/prisma');
 const logger = require('../config/logger');
 const { getDashboardEndpointFilter } = require('../services/endpointAccess.service');
 
-const eventSchema = z.enum(['endpoint.registered', 'heartbeat.update', 'endpoint.offline', 'alert.created', 'alert.status_changed', 'detection.changed']);
+const eventSchema = z.enum(['endpoint.registered', 'heartbeat.update', 'endpoint.offline', 'alert.created', 'alert.status_changed', 'alert.triage_changed', 'detection.changed']);
 const publication = z.object({ type: eventSchema, id: z.uuid() }).strict();
 const capacity = 256;
 let subscriber;
@@ -19,7 +19,7 @@ const startPublishing = (connectionManager) => {
     if (!owners.length) return;
     const resolve = async (ownerIds) => {
       const ownerFilter = { OR: ownerIds.map((userId) => getDashboardEndpointFilter(userId)) };
-      if (type === 'alert.created' || type === 'alert.status_changed') {
+      if (type.startsWith('alert.')) {
         const alert = await prisma.alert.findFirst({
           where: { id, endpoint: { is: ownerFilter } },
           select: { endpoint: { select: { id: true, ownerId: true } } },

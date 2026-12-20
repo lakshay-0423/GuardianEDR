@@ -74,6 +74,7 @@ test('Chromium verifies session isolation, live notifications, and four-family d
       window.fixtureSockets = [];
       window.fixtureAlertHints = 0;
       window.fixtureStatusHints = [];
+      window.fixtureTriageHints = [];
       const Native = window.WebSocket;
       window.WebSocket = class extends Native {
         constructor(...args) {
@@ -83,6 +84,9 @@ test('Chromium verifies session isolation, live notifications, and four-family d
             if (typeof data === 'string' && JSON.parse(data).type === 'alert.created') window.fixtureAlertHints++;
             if (typeof data === 'string' && JSON.parse(data).type === 'alert.status_changed') {
               window.fixtureStatusHints.push(JSON.parse(data));
+            }
+            if (typeof data === 'string' && JSON.parse(data).type === 'alert.triage_changed') {
+              window.fixtureTriageHints.push(JSON.parse(data));
             }
           });
         }
@@ -394,6 +398,25 @@ test('Chromium verifies session isolation, live notifications, and four-family d
   await panel.getByRole('alert').getByText(/Review the refreshed status/).waitFor();
   await panel.getByText('RESOLVED', { exact: true }).waitFor();
   assert.equal(await panel.getByRole('button', { name: 'Resolve' }).count(), 0);
+  const notes = pa.getByRole('region', { name: 'Analyst notes' });
+  const triage = pa.getByRole('region', { name: 'Alert disposition' });
+  const noteText = '<img src=x onerror="window.guardianNoteRan=true"> https://example.test/fixture';
+  await notes.getByRole('textbox', { name: 'New note' }).fill(noteText);
+  await notes.getByRole('button', { name: 'Add note' }).click();
+  await notes.getByText(noteText, { exact: true }).waitFor();
+  assert.equal(await notes.locator('img, a').count(), 0);
+  assert.equal(await pa.evaluate(() => window.guardianNoteRan), undefined);
+  await triage.getByRole('combobox', { name: 'New disposition' }).selectOption('FALSE_POSITIVE');
+  await triage.getByRole('textbox', { name: 'Disposition explanation' }).fill('Fixture expected observation');
+  await triage.getByRole('button', { name: 'Save disposition' }).click();
+  await triage.getByText('False positive', { exact: true }).waitFor();
+  await activity.getByText('Note added', { exact: true }).waitFor();
+  await activity.getByText('Disposition changed', { exact: true }).waitFor();
+  await panel.getByText('RESOLVED', { exact: true }).waitFor();
+  await pa.waitForFunction(() => window.fixtureTriageHints.length > 0);
+  const triageHints = await pa.evaluate(() => window.fixtureTriageHints);
+  assert.ok(triageHints.every((hint) => Object.keys(hint).sort().join(',') === 'endpointId,occurredAt,type'));
+  assert.equal(await pb.evaluate(() => window.fixtureTriageHints.length), 0);
   await pb.goto(`${base}/alerts/${processAlert.id}`);
   await pb.getByText('This record could not be opened.').waitFor();
   assert.equal(await pb.getByRole('region', { name: 'Alert lifecycle' }).count(), 0);
@@ -408,7 +431,8 @@ test('Chromium verifies session isolation, live notifications, and four-family d
   assert.ok(attempts.every((created) => created.length === 0));
   assert.deepEqual(await prisma.alert.findUnique({ where: { id: original.id } }), original);
   assert.equal(await prisma.alertStatusTransition.count({ where: { alertId: original.id, type: 'ALERT_CREATED' } }), 1);
-  assert.equal(await prisma.alertStatusTransition.count({ where: { alertId: original.id } }), 3);
+  assert.equal(await prisma.alertStatusTransition.count({ where: { alertId: original.id } }), 5);
+  assert.equal(await prisma.alertNote.count({ where: { alertId: original.id, text: noteText } }), 1);
   assert.deepEqual(await (await get(a, `/api/alerts/${original.id}`)).json(), beforeVersionUpdate);
   assert.equal(await prisma.alert.count(), 4);
   for (const finding of await prisma.alert.findMany({ where: { detectionId: { not: null } } })) {
@@ -440,6 +464,7 @@ test('Chromium verifies session isolation, live notifications, and four-family d
   await pa.getByText('No alerts found.', { exact: true }).waitFor();
   assert.equal(await pa.getByRole('button', { name: title }).count(), 0);
   assert.equal(await pa.getByText(inertReason, { exact: true }).count(), 0);
+  assert.equal(await pa.getByText(noteText, { exact: true }).count(), 0);
   const ownerless = await prisma.endpoint.create({ data: {
     agentId: randomUUID(), deviceUuid: randomUUID(), hostname: 'legacy-alert-fixture',
     osName: 'Fixture', architecture: 'X64', username: 'fixture', agentVersion: '1',

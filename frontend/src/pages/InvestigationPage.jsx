@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import AlertLifecycle from '../components/AlertLifecycle';
 import AlertActivity from '../components/AlertActivity';
+import AlertTriage from '../components/AlertTriage';
 import { apiRequest } from '../api/client';
 import useAuth from '../auth/useAuth';
 import DashboardLayout from '../components/DashboardLayout';
@@ -64,6 +65,8 @@ const Resource = ({ resource, id, refreshVersion, children }) => {
 
 const FindingDetails = ({ kind, id, refreshVersion, onUpdated }) => {
   const isAlert = kind === 'alerts';
+  const [triageVersion, setTriageVersion] = useState(0);
+  const version = (refreshVersion ?? 0) + triageVersion;
   return <Resource resource={kind} id={id} refreshVersion={refreshVersion}>{(row, { patch, refresh }) => {
     const detection = isAlert ? row.detection : row;
     const event = isAlert ? row.sourceEvent : row.event;
@@ -74,7 +77,11 @@ const FindingDetails = ({ kind, id, refreshVersion, onUpdated }) => {
         <p>{row.description}</p>
         <Facts values={ [['Alert ID', row.id], ['Severity', row.severity]] } />
         <AlertLifecycle alert={row} patch={patch} refresh={refresh} onUpdated={onUpdated} />
-        <AlertActivity key={row.id} alertId={row.id} revision={row.statusRevision} />
+        <AlertTriage key={row.id + ':triage'} alert={row} refreshVersion={version} onChanged={async () => {
+          await refresh();
+          setTriageVersion((previous) => previous + 1);
+        }} />
+        <AlertActivity key={row.id + ':activity'} alertId={row.id} revision={row.statusRevision + version} />
       </>}
       <Facts values={ [['Category', event?.category], ['Event type', event?.eventType], ['Source', event?.source]] } />
       <Timeline event={event} detection={detection} alert={isAlert ? row : null} />
@@ -128,7 +135,8 @@ const FindingList = ({ kind }) => {
   const refresh = useRef(null);
   const reconcile = useCallback(() => refresh.current?.request(), []);
   const onEvent = useCallback((event) => {
-    if (event.type === 'alert.created' || event.type === 'alert.status_changed' || (!isAlert && event.type === 'detection.changed')) reconcile();
+    if (event.type === 'alert.created' || event.type === 'alert.status_changed' || (isAlert && event.type === 'alert.triage_changed')
+      || (!isAlert && event.type === 'detection.changed')) reconcile();
   }, [isAlert, reconcile]);
   const connectionStatus = useDashboardSocket(onEvent, reconcile);
 
@@ -216,7 +224,7 @@ const LinkedFinding = ({ kind, id }) => {
   }, []);
   const reconcile = useCallback(() => refresh.current?.request(), []);
   const onEvent = useCallback((event) => {
-    if (event.type === 'alert.status_changed' && kind === 'alerts') reconcile();
+    if ((event.type === 'alert.status_changed' || event.type === 'alert.triage_changed') && kind === 'alerts') reconcile();
   }, [kind, reconcile]);
   useDashboardSocket(onEvent, reconcile);
   return <FindingDetails kind={kind} id={id} refreshVersion={version} />;

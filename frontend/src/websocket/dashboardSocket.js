@@ -1,4 +1,4 @@
-export const notificationTypes = new Set(['endpoint.registered', 'endpoint.offline', 'heartbeat.update', 'alert.created', 'alert.status_changed', 'detection.changed']);
+export const notificationTypes = new Set(['endpoint.registered', 'endpoint.offline', 'heartbeat.update', 'alert.created', 'alert.status_changed', 'alert.triage_changed', 'detection.changed']);
 
 export const socketUrl = (location, configured) => {
   const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';

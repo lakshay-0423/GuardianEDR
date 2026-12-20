@@ -101,7 +101,8 @@ before(async () => {
   });
   assert.deepEqual(await upgrade.alertStatusTransition.findMany(), [{
     ...transition, alertId: generated.id, ownerId: historicalOwner.id, actorId: historicalOwner.id, actorType: 'USER',
-    type: 'STATUS_CHANGED', revision: 1, previousStatus: 'OPEN', status: 'ACKNOWLEDGED', reason: 'fixture review',
+    type: 'STATUS_CHANGED', revision: 1, sequence: 1, previousStatus: 'OPEN', status: 'ACKNOWLEDGED', reason: 'fixture review',
+    noteId: null, disposition: null, previousDisposition: null,
   }]);
   assert.deepEqual(await upgrade.detectionRuleVersion.findUnique({ where: { id: historicalRule.id } }), historicalRule);
   assert.deepEqual(await upgrade.detectionRuleVersion.findUnique({ where: { id: v2.id } }), v2);

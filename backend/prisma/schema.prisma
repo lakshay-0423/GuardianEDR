@@ -54,6 +54,8 @@ model User {
   detectionAudit DetectionConfigurationAudit[]
   ownedAlertTransitions AlertStatusTransition[] @relation("AlertTransitionOwner")
   performedAlertTransitions AlertStatusTransition[] @relation("AlertTransitionActor")
+  ownedAlertNotes AlertNote[] @relation("AlertNoteOwner")
+  authoredAlertNotes AlertNote[] @relation("AlertNoteAuthor")
 
   @@index([createdAt])
 }
@@ -142,6 +144,7 @@ model Alert {
   statusRevision Int           @default(0)
   statusChangedAt DateTime?    @db.Timestamptz(3)
   statusTransitions AlertStatusTransition[]
+  notes AlertNote[]
   detectedAt    DateTime      @default(now()) @db.Timestamptz(3)
   resolvedAt    DateTime?     @db.Timestamptz(3)
   createdAt     DateTime      @default(now()) @db.Timestamptz(3)
@@ -158,6 +161,17 @@ model Alert {
 enum AlertActivityType {
   ALERT_CREATED
   STATUS_CHANGED
+  NOTE_ADDED
+  DISPOSITION_CHANGED
+}
+
+enum AlertDisposition {
+  UNREVIEWED
+  SUSPICIOUS
+  BENIGN_EXPECTED_ACTIVITY
+  FALSE_POSITIVE
+  CONFIRMED_THREAT
+  INCONCLUSIVE
 }
 
 enum AlertActivityActorType {
@@ -173,19 +187,41 @@ model AlertStatusTransition {
   actorType      AlertActivityActorType @default(USER)
   type           AlertActivityType @default(STATUS_CHANGED)
   requestId      String      @db.Uuid
-  revision       Int
+  revision       Int?
+  sequence       Int         @default(0)
   previousStatus AlertStatus?
-  status         AlertStatus
+  status         AlertStatus?
+  noteId         String?     @unique @db.Uuid
+  previousDisposition AlertDisposition?
+  disposition    AlertDisposition?
   changedAt      DateTime    @db.Timestamptz(3)
   reason         String?     @db.VarChar(500)
   alert          Alert       @relation(fields: [alertId], references: [id], onDelete: Restrict)
   owner          User        @relation("AlertTransitionOwner", fields: [ownerId], references: [id], onDelete: Restrict)
   actor          User?       @relation("AlertTransitionActor", fields: [actorId], references: [id], onDelete: Restrict)
+  note           AlertNote?  @relation(fields: [noteId], references: [id], onDelete: Restrict)
 
   @@unique([alertId, type, requestId])
-  @@unique([alertId, revision])
+  @@unique([alertId, sequence])
 }
 
+model AlertNote {
+  id         String   @id @default(uuid()) @db.Uuid
+  alertId    String   @db.Uuid
+  ownerId    String   @db.Uuid
+  authorId   String   @db.Uuid
+  requestId  String   @db.Uuid
+  position   Int
+  text       String   @db.VarChar(2000)
+  createdAt  DateTime @default(now()) @db.Timestamptz(3)
+  alert      Alert    @relation(fields: [alertId], references: [id], onDelete: Restrict)
+  owner      User     @relation("AlertNoteOwner", fields: [ownerId], references: [id], onDelete: Restrict)
+  author     User     @relation("AlertNoteAuthor", fields: [authorId], references: [id], onDelete: Restrict)
+  activity   AlertStatusTransition?
+
+  @@unique([alertId, requestId])
+  @@unique([alertId, position])
+}
 model Event {
   id         String   @id @default(uuid()) @db.Uuid
   endpointId String   @db.Uuid

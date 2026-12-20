@@ -26,9 +26,12 @@ const AlertActivity = ({ alertId, revision }) => {
       {!page.data.creationRecorded && <p>Creation activity is unavailable. Historical coverage may be incomplete.</p>}
       {page.data.entries.length === 0 ? <p>No recorded activity.</p> : <ol>
         {page.data.entries.map((entry) => <li key={entry.id} style={{ overflowWrap: 'anywhere' }}>
-          <strong>{entry.type === 'ALERT_CREATED' ? 'Alert created' : 'Status changed'}</strong>
+          <strong>{{ ALERT_CREATED: 'Alert created', STATUS_CHANGED: 'Status changed',
+            NOTE_ADDED: 'Note added', DISPOSITION_CHANGED: 'Disposition changed' }[entry.type]}</strong>
           <div>{utc(entry.changedAt)} · {entry.actorType === 'SYSTEM' ? 'System' : 'Owner ' + entry.actorId}</div>
-          <div>{entry.previousStatus ? entry.previousStatus + ' → ' : ''}{entry.status}</div>
+          {entry.status && <div>{entry.previousStatus ? entry.previousStatus + ' → ' : ''}{entry.status}</div>}
+          {entry.disposition && <div>{entry.previousDisposition} → {entry.disposition}</div>}
+          {entry.noteId && <div>Note ID {entry.noteId}</div>}
           {entry.reason && <div>{entry.reason}</div>}
         </li>)}
       </ol>}
