@@ -1,5 +1,5 @@
 const { z } = require('zod');
-const { AlertStatus } = require('@prisma/client');
+const { AlertActivityType, AlertStatus } = require('@prisma/client');
 const express = require('express');
 const authenticate = require('../middleware/authenticate');
 const validateBody = require('../middleware/validate');
@@ -9,6 +9,12 @@ const HttpError = require('../utils/httpError');
 const { listAlerts, getAlert } = require('../services/alert.service');
 
 const { transitionAlert } = require('../services/alertLifecycle.service');
+const { getAlertActivity } = require('../services/alertActivity.service');
+const activityQuery = z.strictObject({
+  type: z.enum(AlertActivityType).optional(),
+  limit: z.string().regex(/^[1-9]\d?$/).transform(Number).pipe(z.number().max(50)).default(20),
+  before: z.string().regex(/^[1-9]\d{0,9}$/).transform(Number).pipe(z.number().max(2147483647)).optional(),
+});
 const transition = z.strictObject({
   status: z.enum(AlertStatus),
   expectedRevision: z.number().int().min(0).max(2147483646),
@@ -25,6 +31,11 @@ router.get('/', validateQuery(alertFilters), asyncHandler(async (req, res) => {
 router.get('/:id', validateParams(idParams), asyncHandler(async (req, res) => {
   const data = await getAlert(req.auth.userId, req.params.id);
   if (!data) throw new HttpError(404, 'Alert not found');
+  res.json({ success: true, data });
+}));
+
+router.get('/:id/activity', validateParams(idParams), validateQuery(activityQuery), asyncHandler(async (req, res) => {
+  const data = await getAlertActivity(req.auth.userId, req.params.id, req.validatedQuery);
   res.json({ success: true, data });
 }));
 

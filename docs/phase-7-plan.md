@@ -19,4 +19,4 @@ Sampled network observations and coalesced file callbacks limit timing and compl
 
 Phase 8 owns endpoint response and Phase 9 owns AI investigation.
 
-[Prompt 46 Alert lifecycle](alert-lifecycle.md) records the implemented transition matrix and minimum immutable audit contract. Prompt 47 extends that foundation with authorized history access.
+[Prompt 46 Alert lifecycle](alert-lifecycle.md) records the implemented transition matrix and minimum immutable audit contract. [Prompt 47 Alert activity](alert-activity-history.md) extends the same stream with atomic creation records and authorized history access. Notes and analyst disposition remain separate milestones.

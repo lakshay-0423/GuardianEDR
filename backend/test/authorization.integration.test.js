@@ -351,7 +351,7 @@ test('Alert lifecycle enforces the complete transition matrix and keeps history 
       if (!permitted.includes(status)) {
         assert.equal(result.status, 409, previousStatus + ' to ' + status);
         assert.deepEqual(await database.alert.findUniqueOrThrow({ where: { id: alert.id } }), alert);
-        assert.equal(await database.alertStatusTransition.count({ where: { alertId: alert.id } }), 0);
+        assert.equal(await database.alertStatusTransition.count({ where: { alertId: alert.id, type: 'STATUS_CHANGED' } }), 0);
         continue;
       }
       assert.equal(result.status, 200, previousStatus + ' to ' + status);
@@ -361,7 +361,7 @@ test('Alert lifecycle enforces the complete transition matrix and keeps history 
       assert.equal(changed.statusRevision, 1);
       assert.ok(Date.parse(changed.statusChangedAt) >= +alert.createdAt);
       assert.equal(changed.resolvedAt, status === 'RESOLVED' ? changed.statusChangedAt : null);
-      const history = await database.alertStatusTransition.findFirstOrThrow({ where: { alertId: alert.id } });
+      const history = await database.alertStatusTransition.findFirstOrThrow({ where: { alertId: alert.id, type: 'STATUS_CHANGED' } });
       assert.equal(history.ownerId, a.id);
       assert.equal(history.actorId, a.id);
       assert.equal(history.reason, 'synthetic review');
@@ -398,7 +398,7 @@ test('Alert status fences concurrent writes, stale revisions, and replay', async
   assert.equal(oldRetry.body.data.alert.status, next);
   assert.equal((await patch({ ...accepted, reason: 'different' })).status, 409);
   assert.equal((await patch({ ...one, requestId: randomUUID() })).status, 409);
-  assert.equal(await database.alertStatusTransition.count({ where: { alertId: alert.id } }), 2);
+  assert.equal(await database.alertStatusTransition.count({ where: { alertId: alert.id, type: 'STATUS_CHANGED' } }), 2);
 });
 
 test('Alert lifecycle fails closed for hidden Alerts and rolls back if audit persistence fails', async () => {
@@ -422,10 +422,58 @@ test('Alert lifecycle fails closed for hidden Alerts and rolls back if audit per
   try {
     assert.equal((await patch(own.id, a.accessToken)).status, 500);
     assert.deepEqual(await database.alert.findUniqueOrThrow({ where: { id: own.id } }), own);
-    assert.equal(await database.alertStatusTransition.count({ where: { alertId: own.id } }), 0);
+    assert.equal(await database.alertStatusTransition.count({ where: { alertId: own.id, type: 'STATUS_CHANGED' } }), 0);
+    const title = 'fixture failed creation transaction';
+    await assert.rejects(database.alert.create({ data: {
+      endpointId: a.online.id, type: 'fixture', title, severity: 'LOW',
+    } }), /Synthetic lifecycle audit rejection/);
+    assert.equal(await database.alert.count({ where: { title } }), 0);
   } finally {
     await database.$executeRaw`DROP TRIGGER fixture_lifecycle_reject ON "AlertStatusTransition"`;
     await database.$executeRaw`DROP FUNCTION fixture_lifecycle_reject()`;
   }
   assert.equal((await patch(own.id, a.accessToken)).status, 200);
+});
+
+test('Alert activity preserves owner scope, validates query bounds, and paginates stably during writes', async () => {
+  const [own, foreign, ownerless] = await Promise.all([
+    addAlert(a.online, 'OPEN', 'LOW'), addAlert(b.online, 'OPEN', 'LOW'), addAlert(legacy, 'OPEN', 'LOW'),
+  ]);
+  const path = (id) => '/api/alerts/' + id + '/activity';
+  const missing = await get(a, path(randomUUID()));
+  assert.equal(missing.status, 404);
+  assert.deepEqual(await get(a, path(foreign.id)), missing);
+  assert.deepEqual(await get(a, path(ownerless.id)), missing);
+  assert.equal((await request(path(own.id), { bearer: agentToken })).status, 401);
+  for (const query of ['limit=51', 'limit=1&limit=2', 'before=0', 'before=2147483648', 'type=CASE_LINKED', 'ownerId=' + b.id]) {
+    assert.equal((await get(a, path(own.id) + '?' + query)).status, 400);
+  }
+  const patch = (status, expectedRevision, requestId = randomUUID(), reason) => request('/api/alerts/' + own.id + '/status', {
+    bearer: a.accessToken, method: 'PATCH', json: { status, expectedRevision, requestId, reason },
+  });
+  assert.equal((await patch('ACKNOWLEDGED', 0, own.id, 'x'.repeat(501))).status, 400);
+  assert.equal((await patch('ACKNOWLEDGED', 0, own.id, 'reviewed')).status, 200);
+  assert.equal((await patch('ACKNOWLEDGED', 0, own.id, 'reviewed')).body.data.replayed, true);
+  const first = await get(a, path(own.id) + '?limit=1');
+  assert.equal(first.cache, 'no-store');
+  assert.equal(first.body.data.total, 2);
+  assert.equal(first.body.data.nextBefore, 1);
+  assert.equal(first.body.data.creationRecorded, true);
+  assert.deepEqual(first.body.data.entries.map(({ revision, actorId, actorType, type, reason }) =>
+    ({ revision, actorId, actorType, type, reason })), [
+    { revision: 1, actorId: a.id, actorType: 'USER', type: 'STATUS_CHANGED', reason: 'reviewed' },
+  ]);
+  assert.equal((await patch('RESOLVED', 1)).status, 200);
+  const next = (await get(a, path(own.id) + '?limit=1&before=1')).body.data;
+  assert.equal(next.total, 3);
+  assert.equal(next.nextBefore, null);
+  assert.deepEqual(next.entries.map(({ revision, actorId, actorType, type }) => ({ revision, actorId, actorType, type })), [
+    { revision: 0, actorId: null, actorType: 'SYSTEM', type: 'ALERT_CREATED' },
+  ]);
+  const filtered = (await get(a, path(own.id) + '?type=STATUS_CHANGED')).body.data;
+  assert.equal(filtered.total, 2);
+  assert.equal(filtered.creationRecorded, true);
+  assert.deepEqual(filtered.entries.map(({ revision }) => revision), [2, 1]);
+  await assert.rejects(database.alertStatusTransition.update({ where: { id: next.entries[0].id }, data: { reason: 'rewrite' } }));
+  await assert.rejects(database.$executeRaw`TRUNCATE TABLE "AlertStatusTransition"`);
 });

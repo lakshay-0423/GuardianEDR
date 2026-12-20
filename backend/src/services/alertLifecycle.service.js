@@ -24,7 +24,7 @@ const transitionAlert = async (actor, id, { status, expectedRevision, requestId,
     `;
     if (!current) throw new HttpError(404, 'Alert not found');
     const replay = await tx.alertStatusTransition.findUnique({
-      where: { alertId_requestId: { alertId: id, requestId } },
+      where: { alertId_type_requestId: { alertId: id, type: 'STATUS_CHANGED', requestId } },
     });
     if (replay) {
       if (replay.ownerId !== owner || replay.status !== status || replay.reason !== reason || replay.revision !== expectedRevision + 1) {

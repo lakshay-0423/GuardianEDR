@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import AlertLifecycle from '../components/AlertLifecycle';
+import AlertActivity from '../components/AlertActivity';
 import { apiRequest } from '../api/client';
 import useAuth from '../auth/useAuth';
 import DashboardLayout from '../components/DashboardLayout';
@@ -73,6 +74,7 @@ const FindingDetails = ({ kind, id, refreshVersion, onUpdated }) => {
         <p>{row.description}</p>
         <Facts values={ [['Alert ID', row.id], ['Severity', row.severity]] } />
         <AlertLifecycle alert={row} patch={patch} refresh={refresh} onUpdated={onUpdated} />
+        <AlertActivity key={row.id} alertId={row.id} revision={row.statusRevision} />
       </>}
       <Facts values={ [['Category', event?.category], ['Event type', event?.eventType], ['Source', event?.source]] } />
       <Timeline event={event} detection={detection} alert={isAlert ? row : null} />

@@ -363,8 +363,16 @@ test('Chromium verifies session isolation, live notifications, and four-family d
   await pa.getByText('Realtime connected', { exact: true }).waitFor();
   await pa.getByRole('button', { name: title }).click();
   const panel = pa.getByRole('region', { name: 'Alert lifecycle' });
+  const activity = pa.getByRole('region', { name: 'Alert activity' });
+  await activity.getByText('Alert created', { exact: true }).waitFor();
+  await activity.getByText(/System$/).waitFor();
+  const inertReason = '<img src=x onerror="window.guardianFixtureRan=true">';
+  await panel.getByRole('textbox', { name: 'Reason (optional)' }).fill(inertReason);
   await panel.getByRole('button', { name: 'Acknowledge' }).click();
   await panel.getByText('ACKNOWLEDGED', { exact: true }).waitFor();
+  await activity.getByText(inertReason, { exact: true }).waitFor();
+  assert.equal(await activity.locator('img').count(), 0);
+  assert.equal(await pa.evaluate(() => window.guardianFixtureRan), undefined);
   await pa.waitForFunction(() => window.fixtureStatusHints.length > 0);
   const hints = await pa.evaluate(() => window.fixtureStatusHints);
   assert.deepEqual(Object.keys(hints[0]).sort(), ['endpointId', 'occurredAt', 'type']);
@@ -389,6 +397,7 @@ test('Chromium verifies session isolation, live notifications, and four-family d
   await pb.goto(`${base}/alerts/${processAlert.id}`);
   await pb.getByText('This record could not be opened.').waitFor();
   assert.equal(await pb.getByRole('region', { name: 'Alert lifecycle' }).count(), 0);
+  assert.equal(await pb.getByRole('region', { name: 'Alert activity' }).count(), 0);
   const original = await prisma.alert.findUniqueOrThrow({ where: { id: processAlert.id } });
   const index = jobs.findIndex(({ eventId }) => eventId === processAlert.sourceEventId);
   const beforeVersionUpdate = await (await get(a, `/api/alerts/${original.id}`)).json();
@@ -398,6 +407,8 @@ test('Chromium verifies session isolation, live notifications, and four-family d
   const attempts = await Promise.all(Array.from({ length: 3 }, () => prisma.$transaction((tx) => materializeAlerts(tx, jobs[index], plans[index].matches))));
   assert.ok(attempts.every((created) => created.length === 0));
   assert.deepEqual(await prisma.alert.findUnique({ where: { id: original.id } }), original);
+  assert.equal(await prisma.alertStatusTransition.count({ where: { alertId: original.id, type: 'ALERT_CREATED' } }), 1);
+  assert.equal(await prisma.alertStatusTransition.count({ where: { alertId: original.id } }), 3);
   assert.deepEqual(await (await get(a, `/api/alerts/${original.id}`)).json(), beforeVersionUpdate);
   assert.equal(await prisma.alert.count(), 4);
   for (const finding of await prisma.alert.findMany({ where: { detectionId: { not: null } } })) {
@@ -428,6 +439,7 @@ test('Chromium verifies session isolation, live notifications, and four-family d
   await pa.getByRole('link', { name: 'Alerts', exact: true }).click();
   await pa.getByText('No alerts found.', { exact: true }).waitFor();
   assert.equal(await pa.getByRole('button', { name: title }).count(), 0);
+  assert.equal(await pa.getByText(inertReason, { exact: true }).count(), 0);
   const ownerless = await prisma.endpoint.create({ data: {
     agentId: randomUUID(), deviceUuid: randomUUID(), hostname: 'legacy-alert-fixture',
     osName: 'Fixture', architecture: 'X64', username: 'fixture', agentVersion: '1',

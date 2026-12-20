@@ -530,6 +530,9 @@ test('an alert survives a worker exit after commit and is not recreated on resta
   assert.equal(nonmatching.matchCount, 0);
   assert.equal(await db.alert.count({ where: { sourceEventId: nonmatching.eventId } }), 0);
   assert.equal(await db.alert.count({ where: { sourceEventId: settled.eventId } }), 1);
+  const creation = await db.alertStatusTransition.findMany({ where: { alertId: found.id, type: 'ALERT_CREATED' } });
+  assert.equal(creation.length, 1);
+  assert.equal(creation[0].actorType, 'SYSTEM');
   assert.equal(await db.alert.count({ where: { sourceEventId: another.eventId } }), 1);
   assert.equal(await queue.complete(db, committed.job, { matches: [], nonmatches: 0, indeterminate: 0 }), 'STALE');
 
@@ -539,6 +542,19 @@ test('an alert survives a worker exit after commit and is not recreated on resta
   assert.equal(attempt.id, (await readJob(failureFixture.eventId)).id);
   const plan = await evaluateJob(db, attempt);
   assert.equal(plan.matches.length, 1);
+  await db.$executeRaw`CREATE FUNCTION fixture_reject_alert_creation_activity() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN RAISE EXCEPTION 'Synthetic creation activity rejection'; END $$`;
+  await db.$executeRaw`CREATE TRIGGER fixture_reject_alert_creation_activity BEFORE INSERT ON "AlertStatusTransition"
+    FOR EACH ROW EXECUTE FUNCTION fixture_reject_alert_creation_activity()`;
+  try {
+    await assert.rejects(queue.complete(db, attempt, plan), /Synthetic creation activity rejection/);
+    assert.equal(await db.detection.count({ where: { eventId: attempt.eventId } }), 0);
+    assert.equal(await db.alert.count({ where: { sourceEventId: attempt.eventId } }), 0);
+    assert.equal((await readJob(failureFixture.eventId)).status, 'PROCESSING');
+  } finally {
+    await db.$executeRaw`DROP TRIGGER fixture_reject_alert_creation_activity ON "AlertStatusTransition"`;
+    await db.$executeRaw`DROP FUNCTION fixture_reject_alert_creation_activity()`;
+  }
   await assert.rejects(queue.complete(db, attempt, {
     ...plan, matches: plan.matches.map((match) => ({ ...match, ruleVersionId: randomUUID() })),
   }));
@@ -550,6 +566,9 @@ test('an alert survives a worker exit after commit and is not recreated on resta
   assert.equal(await queue.complete(db, attempt, plan), 'COMPLETED');
   assert.equal(await db.detection.count({ where: { eventId: attempt.eventId } }), 1);
   assert.equal(await db.alert.count({ where: { sourceEventId: attempt.eventId } }), 1);
+  assert.equal(await db.alertStatusTransition.count({
+    where: { type: 'ALERT_CREATED', alert: { is: { sourceEventId: attempt.eventId } } },
+  }), 1);
 });
 
 test('owners activate isolated revisions and the database rejects foreign membership', async () => {

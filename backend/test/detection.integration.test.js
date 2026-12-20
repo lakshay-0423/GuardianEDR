@@ -82,14 +82,27 @@ before(async () => {
     eventId: ownedEvent.id, ruleVersionId: historicalRule.id, severity: 'LOW', confidence: 'LOW',
     evidence: { processId: 1 }, explanationCode: 'fixture' } });
   const generated = await insertHistoricalAlert(upgrade, { ...alertData(historicalOwned.id, ownedEvent.id), detectionId: oldDetection.id });
+  prismaMigrate('deploy', upgradeUrl, previousMigrationSchema('20261220130000_alert_activity_history'));
+  const transition = { id: randomUUID(), requestId: randomUUID(), changedAt: new Date('2026-12-20T10:00:00.123Z') };
+  await upgrade.$executeRaw`INSERT INTO "AlertStatusTransition"
+    ("id", "alertId", "ownerId", "actorId", "requestId", "revision", "previousStatus", "status", "changedAt", "reason")
+    VALUES (${transition.id}::uuid, ${generated.id}::uuid, ${historicalOwner.id}::uuid, ${historicalOwner.id}::uuid,
+      ${transition.requestId}::uuid, 1, 'OPEN', 'ACKNOWLEDGED', ${transition.changedAt}, 'fixture review')`;
+  await upgrade.$executeRaw`UPDATE "Alert" SET "status" = 'ACKNOWLEDGED', "statusRevision" = 1,
+    "statusChangedAt" = ${transition.changedAt} WHERE "id" = ${generated.id}::uuid`;
   prismaMigrate('deploy', upgradeUrl);
   assert.match(prismaMigrate('status', upgradeUrl), /up to date/i);
   assert.deepEqual(await upgrade.event.findUniqueOrThrow({ where: { id: history.id } }), history);
   assert.deepEqual(await upgrade.alert.findUniqueOrThrow({ where: { id: alert.id } }), { ...alert, detectionId: null, statusRevision: 0, statusChangedAt: null });
   assert.deepEqual(await upgrade.detectionJob.findUnique({ where: { id: oldJob.id } }), oldJob);
   assert.deepEqual(await upgrade.detection.findUnique({ where: { id: oldDetection.id } }), oldDetection);
-  assert.deepEqual(await upgrade.alert.findUnique({ where: { id: generated.id } }), { ...generated, statusRevision: 0, statusChangedAt: null });
-  assert.equal(await upgrade.alertStatusTransition.count(), 0);
+  assert.deepEqual(await upgrade.alert.findUnique({ where: { id: generated.id } }), {
+    ...generated, status: 'ACKNOWLEDGED', statusRevision: 1, statusChangedAt: transition.changedAt,
+  });
+  assert.deepEqual(await upgrade.alertStatusTransition.findMany(), [{
+    ...transition, alertId: generated.id, ownerId: historicalOwner.id, actorId: historicalOwner.id, actorType: 'USER',
+    type: 'STATUS_CHANGED', revision: 1, previousStatus: 'OPEN', status: 'ACKNOWLEDGED', reason: 'fixture review',
+  }]);
   assert.deepEqual(await upgrade.detectionRuleVersion.findUnique({ where: { id: historicalRule.id } }), historicalRule);
   assert.deepEqual(await upgrade.detectionRuleVersion.findUnique({ where: { id: v2.id } }), v2);
   assert.equal((await upgrade.detectionPolicyActivation.findUnique({ where: { key: 'global' } })).policyRevisionId, policyRevisionId);

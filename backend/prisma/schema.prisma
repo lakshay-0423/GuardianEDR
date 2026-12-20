@@ -155,22 +155,34 @@ model Alert {
   @@index([sourceEventId])
 }
 
+enum AlertActivityType {
+  ALERT_CREATED
+  STATUS_CHANGED
+}
+
+enum AlertActivityActorType {
+  USER
+  SYSTEM
+}
+
 model AlertStatusTransition {
   id             String      @id @default(uuid()) @db.Uuid
   alertId        String      @db.Uuid
   ownerId        String      @db.Uuid
-  actorId        String      @db.Uuid
+  actorId        String?     @db.Uuid
+  actorType      AlertActivityActorType @default(USER)
+  type           AlertActivityType @default(STATUS_CHANGED)
   requestId      String      @db.Uuid
   revision       Int
-  previousStatus AlertStatus
+  previousStatus AlertStatus?
   status         AlertStatus
   changedAt      DateTime    @db.Timestamptz(3)
   reason         String?     @db.VarChar(500)
   alert          Alert       @relation(fields: [alertId], references: [id], onDelete: Restrict)
   owner          User        @relation("AlertTransitionOwner", fields: [ownerId], references: [id], onDelete: Restrict)
-  actor          User        @relation("AlertTransitionActor", fields: [actorId], references: [id], onDelete: Restrict)
+  actor          User?       @relation("AlertTransitionActor", fields: [actorId], references: [id], onDelete: Restrict)
 
-  @@unique([alertId, requestId])
+  @@unique([alertId, type, requestId])
   @@unique([alertId, revision])
 }
 
