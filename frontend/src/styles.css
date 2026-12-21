@@ -681,3 +681,38 @@ td span {
 .timeline-entry dd {
   margin: 0;
 }
+
+.case-form,
+.case-form fieldset {
+  display: grid;
+  gap: 0.75rem;
+  margin-block: 0.75rem;
+  min-width: 0;
+  max-width: 42rem;
+}
+
+.case-form label {
+  display: grid;
+  gap: 0.25rem;
+}
+
+.case-form select,
+.case-form input,
+.case-form textarea {
+  max-width: 100%;
+  font: inherit;
+}
+
+.case-form button {
+  justify-self: start;
+}
+
+.case-note {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.investigation-details button[aria-pressed='true'] {
+  font-weight: 700;
+  text-decoration: underline;
+}

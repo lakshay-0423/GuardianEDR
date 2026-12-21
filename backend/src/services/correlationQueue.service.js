@@ -57,7 +57,7 @@ class ExpiredFinalization extends Error {}
 
 const complete = async (db, job, plan) => {
   try {
-    return await db.$transaction(async (tx) => {
+    const result = await db.$transaction(async (tx) => {
       const [pinned] = await tx.$queryRaw`
         SELECT "anchorEventId", "ownerId", "endpointId", "ruleVersionId", "leaseExpiresAt"
         FROM "CorrelationJob" WHERE ${fence(job)} FOR UPDATE
@@ -86,8 +86,14 @@ const complete = async (db, job, plan) => {
       `;
       const [{ live }] = await tx.$queryRaw`SELECT clock_timestamp() < ${leaseExpiresAt}::timestamptz AS live`;
       if (!completed || !live) throw new ExpiredFinalization();
-      return 'COMPLETED';
+      return { endpointId: scope.endpointId, newFindings };
     });
+    if (result === 'STALE') return result;
+    if (result.newFindings) {
+      try { require('../websocket/publications').publish('correlation.changed', result.endpointId); }
+      catch { require('../config/logger').warn('Correlation notification enqueue failed'); }
+    }
+    return 'COMPLETED';
   } catch (error) {
     if (error instanceof ExpiredFinalization) return 'STALE';
     throw error;

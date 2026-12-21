@@ -13,7 +13,8 @@ test('Chromium verifies session isolation, live notifications, and four-family d
   const frontend = express();
   frontend.use(express.static(path.resolve(__dirname, '../../frontend/dist')));
   frontend.get(['/login', '/events', '/alerts', '/detection-rules', '/detections', '/alerts/:id', '/detections/:id',
-    '/investigation/events/:id', '/investigation/endpoints/:id', '/investigation/endpoints/:id/timeline', '/cases', '/cases/:id/timeline'],
+    '/investigation/events/:id', '/investigation/endpoints/:id', '/investigation/endpoints/:id/timeline',
+    '/cases', '/cases/:id', '/cases/:id/timeline', '/correlation-findings', '/correlation-findings/:id'],
   (req, res) => res.sendFile(path.resolve(__dirname, '../../frontend/dist/index.html')));
   let backend, dropAlertAck = false;
   const { server, base } = await loopbackServer((req, res) => {
@@ -39,7 +40,9 @@ test('Chromium verifies session isolation, live notifications, and four-family d
     }
   });
   configureFixture(url, { WS_ALLOWED_ORIGINS: base, ENDPOINT_STATUS_CHECK_INTERVAL_SECONDS: '1',
-    DETECTION_SCHEDULING_ENABLED: 'true' });
+    DETECTION_SCHEDULING_ENABLED: 'true',
+    // This fixture navigates through many independently mounted dashboards in one minute.
+    WS_TICKETS_PER_MINUTE: '90' });
   backend = require('../src/app');
   prisma = require('../src/config/prisma');
   manager = require('../src/websocket').initializeWebSocketServer(server);
@@ -466,33 +469,115 @@ test('Chromium verifies session isolation, live notifications, and four-family d
     endpointId: ea.endpointId, sourceEventId: recentEvent.id, title: timelineTitle, type: 'fixture.timeline', severity: 'LOW',
   } });
   const caseTitle = 'Browser timeline case';
-  const { case: timelineCase } = await post('/api/cases', { endpointId: ea.endpointId, title: caseTitle, requestId: randomUUID(),
-    findings: [timelineLegacy, processAlert].map(({ id }) => ({ kind: 'ALERT', findingId: id })) }, bearer);
+  const confirm = () => pa.once('dialog', (dialog) => dialog.accept());
+  await pa.goto(base + `/alerts/${timelineLegacy.id}`);
+  await pa.getByRole('button', { name: 'Create investigation case' }).click();
+  await pa.getByLabel('Case title').fill(caseTitle);
+  confirm();
+  await pa.getByRole('button', { name: 'Create case', exact: true }).click();
+  const caseDetails = pa.getByRole('region', { name: 'Case details' });
+  await caseDetails.getByRole('heading', { name: caseTitle }).waitFor();
+  const timelineCase = await prisma.investigationCase.findFirstOrThrow({ where: { title: caseTitle } });
+  assert.equal(timelineCase.endpointId, ea.endpointId);
+  await caseDetails.getByRole('button', { name: 'Associated Alerts' }).click();
+  await caseDetails.getByRole('link', { name: timelineTitle, exact: true }).waitFor();
+  await caseDetails.getByRole('button', { name: 'Choose owned finding' }).click();
+  await caseDetails.getByLabel('Owned finding').selectOption(processAlert.id);
+  confirm();
+  await caseDetails.getByRole('button', { name: 'Associate finding' }).click();
+  await caseDetails.getByText('Finding associated.', { exact: true }).waitFor();
+  await caseDetails.getByText('false positive', { exact: true }).waitFor();
+  confirm();
+  await caseDetails.getByRole('button', { name: 'Associate finding' }).click();
+  await caseDetails.getByText('Finding already associated.', { exact: true }).waitFor();
+
+  const { observation } = require('./correlationEvaluator.fixture');
+  const { registerCrossFamilyRule } = require('../src/services/crossFamilyCorrelationRules');
+  const correlationQueue = require('../src/services/correlationQueue.service');
+  const correlationWorker = require('../src/services/correlationWorker.service');
+  const atOccurrence = Date.now() - 10000;
+  const first = await prisma.event.create({ data: { ...observation('process', 950),
+    endpointId: ea.endpointId, occurredAt: new Date(atOccurrence) } });
+  await prisma.event.create({ data: { ...observation('security', 951, { ms: 250 }),
+    endpointId: ea.endpointId, occurredAt: new Date(atOccurrence + 250) } });
+  const ruleVersion = await registerCrossFamilyRule(prisma, 'process-security-start');
+  await prisma.correlationJob.create({ data: { endpointId: ea.endpointId, ownerId: timelineCase.ownerId,
+    anchorEventId: first.id, ruleVersionId: ruleVersion.id } });
+  const [correlationJob] = await correlationQueue.claim(prisma, 1, 10000);
+  assert.equal(await correlationQueue.complete(prisma, correlationJob, await correlationWorker.evaluateJob(prisma, correlationJob)), 'COMPLETED');
+  const correlation = await prisma.correlationFinding.findFirstOrThrow({ where: { jobId: correlationJob.id } });
+  await caseDetails.getByRole('button', { name: 'Correlation findings' }).click();
+  await caseDetails.getByRole('button', { name: 'Choose owned finding' }).click();
+  await caseDetails.getByLabel('Owned finding').selectOption(correlation.id);
+  confirm();
+  await caseDetails.getByRole('button', { name: 'Associate finding' }).click();
+  await caseDetails.getByRole('link', { name: correlation.id }).click();
+  await pa.getByRole('heading', { name: 'Supporting observations' }).waitFor();
+  await pa.getByText('Relationship evidence', { exact: true }).waitFor();
+  await pa.getByRole('link', { name: 'All correlation findings' }).click();
+  await pa.getByLabel('Relationship', { exact: true }).selectOption(correlation.relationship);
+  await pa.getByRole('button', { name: 'Apply filters' }).click();
+  await pa.getByRole('region', { name: 'Correlation findings' })
+    .locator(`a[href="/correlation-findings/${correlation.id}"]`).waitFor();
+  await pa.goto(base + `/cases/${timelineCase.id}`);
+  await caseDetails.getByRole('button', { name: 'Analyst notes' }).click();
+  const caseNote = '<img src=x onerror="window.fixtureCaseNoteRan=true"> https://example.test/note';
+  await caseDetails.getByLabel('Investigation note').fill(caseNote);
+  confirm();
+  await caseDetails.getByRole('button', { name: 'Add case note' }).click();
+  await caseDetails.getByText(caseNote, { exact: true }).waitFor();
+  assert.equal(await caseDetails.locator('img').count(), 0);
+  assert.equal(await pa.evaluate(() => window.fixtureCaseNoteRan), undefined);
+  await caseDetails.getByRole('button', { name: 'Activity history' }).click();
+  await caseDetails.getByText('Case note added', { exact: true }).waitFor();
+  await caseDetails.getByRole('button', { name: 'Overview' }).click();
+  await caseDetails.getByLabel('New case status').selectOption('IN_PROGRESS');
+  confirm();
+  await caseDetails.getByRole('button', { name: 'Change status' }).click();
+  await caseDetails.getByText('in progress', { exact: true }).waitFor();
+  await pa.reload();
+  await caseDetails.getByText('in progress', { exact: true }).waitFor();
+  await caseDetails.getByRole('button', { name: 'Analyst notes' }).click();
+  await caseDetails.getByText(caseNote, { exact: true }).waitFor();
   const caseTimelinePath = `/cases/${timelineCase.id}/timeline`;
+  await prisma.investigationCase.createMany({ data: Array.from({ length: 21 }, (_, index) => ({
+    title: 'Pagination fixture ' + index, ownerId: timelineCase.ownerId, creatorId: timelineCase.ownerId,
+    endpointId: ea.endpointId, requestId: randomUUID(),
+  })) });
+  const caseListStarted = performance.now();
   await pa.getByRole('link', { name: 'Investigation cases' }).click();
+  await pa.getByRole('button', { name: 'Next page' }).click({ trial: true });
+  t.diagnostic(`Case list first useful render with 22 owned cases: ${Math.round(performance.now() - caseListStarted)} ms.`);
+  await pa.getByRole('button', { name: 'Next page' }).click();
+  await pa.getByText('Page 2', { exact: true }).waitFor();
+  await pa.getByLabel('Case status', { exact: true }).selectOption('IN_PROGRESS');
+  await pa.getByRole('button', { name: 'Apply filters' }).click();
   await pa.getByRole('link', { name: caseTitle }).click();
+  await pa.getByRole('link', { name: 'Open full timeline' }).click();
   const timeline = pa.getByRole('region', { name: 'Investigation timeline' });
   await timeline.getByText(timelineTitle, { exact: true }).waitFor();
   await timeline.getByText('Case created', { exact: true }).waitFor();
-  await timeline.getByRole('link', { name: 'Open Event', exact: true }).click();
+  await timeline.getByRole('link', { name: 'Open Event', exact: true })
+    .and(timeline.locator(`a[href="/investigation/events/${recentEvent.id}"]`)).click();
   await pa.getByRole('region', { name: 'Source Event' }).getByText(recentEvent.id, { exact: true }).waitFor();
   await pa.goBack();
   await timeline.getByText(timelineTitle, { exact: true }).waitFor();
   assert.equal(await timeline.locator('img').count(), 0);
   assert.equal(await pa.evaluate(() => window.fixtureTimelineRan), undefined);
   await pa.getByText('Realtime connected', { exact: true }).waitFor();
+  const caseBeforePatch = await prisma.investigationCase.findUniqueOrThrow({ where: { id: timelineCase.id } });
   const patchCase = await fetch(base + `/api/cases/${timelineCase.id}/status`, { method: 'PATCH',
     headers: { ...bearer, 'content-type': 'application/json' },
-    body: JSON.stringify({ requestId: randomUUID(), expectedRevision: 0, status: 'IN_PROGRESS' }) });
+    body: JSON.stringify({ requestId: randomUUID(), expectedRevision: caseBeforePatch.revision, status: 'CLOSED' }) });
   assert.equal(patchCase.status, 200);
   await timeline.getByText('New timeline activity may be available.').waitFor();
   const timelineHints = await pa.evaluate(() => window.fixtureTimelineHints);
   assert.ok(timelineHints.some((hint) => hint.endpointId === ea.endpointId));
   assert.ok(timelineHints.every((hint) => Object.keys(hint).sort().join(',') === 'endpointId,occurredAt,type'));
   assert.equal(await pb.evaluate(() => window.fixtureTimelineHints.length), 0);
-  assert.equal(await timeline.getByText('Case status changed', { exact: true }).count(), 0);
+  assert.equal(await timeline.getByText('Case status changed', { exact: true }).count(), 1);
   await timeline.getByRole('button', { name: 'Refresh timeline' }).click();
-  await timeline.getByText('Case status changed', { exact: true }).waitFor();
+  await timeline.getByText('Case status changed', { exact: true }).nth(1).waitFor();
   await timeline.getByRole('combobox', { name: 'Entry type' }).selectOption('ALERT');
   await timeline.getByRole('button', { name: 'Apply filters' }).click();
   await pa.locator('[aria-label="Investigation timeline"][aria-busy="false"]').waitFor();
@@ -520,6 +605,11 @@ test('Chromium verifies session isolation, live notifications, and four-family d
   await verifyInventory(pb, 'fixture-after-logout-b', 'fixture-host-a', 4);
   await login(pa, b);
   await verifyInventory(pa, 'fixture-host-b', 'fixture-host-a', 4);
+  await pa.goto(base + `/cases/${timelineCase.id}`);
+  await caseDetails.getByRole('alert').getByText('Case or finding not found').waitFor();
+  assert.equal(await caseDetails.getByText(caseNote, { exact: true }).count(), 0);
+  await pa.goto(base + `/correlation-findings/${correlation.id}`);
+  await pa.getByRole('alert').getByText('Correlation finding not found').waitFor();
   await pa.goto(base + caseTimelinePath);
   await timeline.getByRole('alert').getByText('Timeline not found').waitFor();
   assert.equal(await timeline.getByText(timelineTitle, { exact: true }).count(), 0);

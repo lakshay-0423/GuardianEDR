@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import AlertLifecycle from '../components/AlertLifecycle';
 import AlertActivity from '../components/AlertActivity';
 import AlertTriage from '../components/AlertTriage';
+import { CreateCaseForm } from '../components/CaseControls';
 import { apiRequest } from '../api/client';
 import useAuth from '../auth/useAuth';
 import DashboardLayout from '../components/DashboardLayout';
@@ -91,6 +92,7 @@ const FindingDetails = ({ kind, id, refreshVersion, onUpdated }) => {
         {isAlert && detection && <a href={`/detections/${detection.id}`}>Open Detection</a>}
         {!isAlert && row.alertId && <a href={`/alerts/${row.alertId}`}>Open associated Alert</a>}
       </div>
+      <CreateCaseForm endpointId={endpoint.id} finding={{ kind: isAlert ? 'ALERT' : 'DETECTION', findingId: row.id }} />
       {detection ? <InvestigationEvidence detection={detection} /> : <p>No Detection provenance is recorded for this historical Alert.</p>}
       {!isAlert && !row.alertId && <p>This Detection has no associated Alert.</p>}
       {coverage[event?.category] && <><h3>General coverage limitations</h3><p>{coverage[event.category]}</p></>}

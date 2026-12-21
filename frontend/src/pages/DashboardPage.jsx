@@ -72,7 +72,7 @@ const DashboardPage = () => {
     return () => queue.stop();
   }, []);
   const onNotification = useCallback(({ type }) => {
-    if (type === 'case.changed' || type === 'telemetry.changed') return;
+    if (['case.changed', 'telemetry.changed', 'correlation.changed'].includes(type)) return;
     if (type === 'alert.created' || type === 'alert.status_changed' || type === 'detection.changed') refreshFindings.current?.request();
     if (type !== 'detection.changed') reconcile();
   }, [reconcile]);

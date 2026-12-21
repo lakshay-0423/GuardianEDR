@@ -45,6 +45,10 @@ const Sidebar = () => {
         className={`sidebar__link ${currentPath.startsWith('/cases') ? 'active' : ''}`}>
         Investigation cases
       </a>
+      <a href="/correlation-findings" aria-current={currentPath.startsWith('/correlation-findings') ? 'page' : undefined}
+        className={`sidebar__link ${currentPath.startsWith('/correlation-findings') ? 'active' : ''}`}>
+        Correlation findings
+      </a>
     </nav>
 
   </aside>

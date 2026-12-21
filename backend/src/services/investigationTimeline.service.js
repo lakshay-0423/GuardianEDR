@@ -108,7 +108,7 @@ const timelineQuery = (endpointId, ownerId, window, limit) => {
     sql`e.category = ${category} OR b.category = ${category}`);
     add('CASE_ACTIVITY', sql`r."occurredAt"`, 5, cols(sql`NULL::text`, sql`r.type::text`,
       sql`jsonb_build_object('actorId', r."actorId", 'revision', r.revision, 'previousStatus', r."previousStatus",
-        'status', r.status, 'associationId', r."associationId")`,
+        'status', r.status, 'associationId', r."associationId", 'noteId', r."noteId")`,
       sql`CASE WHEN cf.id IS NULL THEN ${json} ELSE jsonb_build_array(jsonb_build_object(
         'id', COALESCE(cf."alertId", cf."detectionId", cf."correlationId"), 'type', cf.kind)) END`),
     sql`"CaseActivity" r LEFT JOIN "CaseFinding" cf ON cf."caseId" = r."caseId" AND cf.id = r."associationId"`,

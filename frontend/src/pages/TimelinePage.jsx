@@ -11,6 +11,7 @@ const labels = {
   CASE_ACTIVITY: 'Case activity', EVENT_OCCURRENCE: 'Event occurrence', DETECTION_EVALUATION: 'Detection evaluation',
   ALERT_CREATION: 'Alert creation', CORRELATION_EVALUATION: 'Correlation evaluation', ANALYST_ACTIVITY: 'Analyst activity',
   CREATED: 'Case created', STATUS_CHANGED: 'Case status changed', FINDING_LINKED: 'Finding linked', FINDING_UNLINKED: 'Finding unlinked',
+  NOTE_ADDED: 'Case note added',
   PROCESS_STARTED: 'Process started', PROCESS_TERMINATED: 'Process terminated', FILE_CREATED: 'File created',
   FILE_MODIFIED: 'File modified', FILE_DELETED: 'File deleted', FILE_RENAMED: 'File renamed',
   NETWORK_CONNECTION_OBSERVED: 'Network activity observed', SECURITY_EVENT_OBSERVED: 'Process creation audit observed',
@@ -18,7 +19,7 @@ const labels = {
 const categories = { PROCESS: 'Process', FILE: 'File', NETWORK: 'Network', WINDOWS_SECURITY: 'Windows Security' };
 const labelFor = (key) => Object.hasOwn(labels, key) ? labels[key] : key;
 const categoryFor = (key) => Object.hasOwn(categories, key) ? categories[key] : 'Unavailable';
-const links = { EVENT: '/investigation/events', ALERT: '/alerts', DETECTION: '/detections' };
+const links = { EVENT: '/investigation/events', ALERT: '/alerts', DETECTION: '/detections', CORRELATION_FINDING: '/correlation-findings' };
 const nearby = new Set(['telemetry.changed', 'detection.changed', 'alert.created']);
 const sourceHref = ({ type, id }) => links[type] && `${links[type]}/${encodeURIComponent(id)}`;
 
@@ -68,7 +69,7 @@ const TimelineFilters = ({ scope, onApply }) => <form className="investigation-f
   onApply(filters.toString());
 }}>
   <label>Entry type<select name="type"><option value="">All types</option>
-    {(scope === 'case' ? Object.keys(links).concat(['CORRELATION_FINDING', 'CASE_ACTIVITY']) : Object.keys(links))
+    {(scope === 'case' ? [...Object.keys(links), 'CASE_ACTIVITY'] : ['EVENT', 'DETECTION', 'ALERT'])
       .map((type) => <option key={type} value={type}>{labels[type]}</option>)}
   </select></label>
   <label>Source category<select name="category"><option value="">All categories</option>

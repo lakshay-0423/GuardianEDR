@@ -17,6 +17,7 @@ const ref = z.strictObject({ kind, findingId: uuid });
 const lifecycle = z.enum(InvestigationCaseStatus);
 const limit = z.string().regex(/^[1-9]\d?$/).transform(Number).pipe(z.number().max(50)).default(20);
 const page = z.string().regex(/^[1-9]\d{0,2}$/).transform(Number).pipe(z.number().max(100)).default(1);
+const before = z.string().regex(/^[1-9]\d{0,9}$/).transform(Number).pipe(z.number().max(2147483647)).optional();
 const base = { requestId: uuid, expectedRevision: z.number().int().min(0).max(2147483646) };
 const create = z.strictObject({ requestId: uuid, endpointId: uuid, title: text(160), description: text(2000).optional(),
   findings: z.array(ref).max(20).default([]).refine((refs) =>
@@ -29,6 +30,9 @@ router.post('/', validateBody(create), asyncHandler(async (req, res) => {
   const data = await cases.createCase(req.auth.userId, req.body);
   res.status(data.replayed ? 200 : 201).json({ success: true, data });
 }));
+router.get('/summary', asyncHandler(async (req, res) => {
+  res.json({ success: true, data: await cases.summary(req.auth.userId) });
+}));
 router.get('/:id', validateParams(params), asyncHandler(async (req, res) => {
   res.json({ success: true, data: await cases.getCase(req.auth.userId, req.params.id) });
 }));
@@ -39,10 +43,19 @@ router.get('/:id/findings', validateParams(params), validateQuery(z.strictObject
   })));
 router.get('/:id/activity', validateParams(params), validateQuery(z.strictObject({
   limit, type: z.enum(CaseActivityType).optional(),
-  before: z.string().regex(/^[1-9]\d{0,9}$/).transform(Number).pipe(z.number().max(2147483647)).optional(),
+  before,
 })), asyncHandler(async (req, res) => res.json({
   success: true, data: await cases.listActivity(req.auth.userId, req.params.id, req.validatedQuery),
 })));
+router.get('/:id/notes', validateParams(params), validateQuery(z.strictObject({ limit, before })),
+  asyncHandler(async (req, res) => res.json({
+    success: true, data: await cases.listNotes(req.auth.userId, req.params.id, req.validatedQuery),
+  })));
+router.post('/:id/notes', validateParams(params), validateBody(z.strictObject({ ...base, text: text(2000) })),
+  asyncHandler(async (req, res) => {
+    const data = await cases.mutateCase(req.auth.userId, req.params.id, 'NOTE_ADDED', req.body);
+    res.status(data.replayed ? 200 : 201).json({ success: true, data });
+  }));
 router.patch('/:id/status', validateParams(params), validateBody(z.strictObject({ ...base, status: lifecycle })),
   asyncHandler(async (req, res) => res.json({
     success: true, data: await cases.mutateCase(req.auth.userId, req.params.id, 'STATUS_CHANGED', req.body),
