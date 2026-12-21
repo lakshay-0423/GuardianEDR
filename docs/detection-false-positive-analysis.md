@@ -19,7 +19,7 @@ Check collection, validation, durable acceptance and persistence first. Then che
 | Debt | Effect on quality | Mitigation and follow-up |
 |---|---|---|
 | TD-001 WMI short-lived activity | The original and Prompt 43-F1 native runs each missed 3/3 short starts and 3/3 short terminations | Use separate source coverage and assess provider improvements in collection work |
-| TD-002 PID reuse | PID-only identity can associate the wrong process | Preserve endpoint, source and event identity. Revisit stronger identity in correlation work |
+| TD-002 PID reuse | PID-only identity can associate the wrong process. Prompt 49 validates limited candidates and rejects ambiguous lifetimes. | Preserve endpoint, source and Event identity. Verified creation and boot/session identity remain unavailable. [Identity matrix](observation-identity.md) |
 | TD-003 watcher overflow | File observations can be lost before delivery | Use scoped watched roots. Revisit bounded reconciliation in collector reliability work |
 | TD-009 4688 only | Other Security audit activities are outside collection scope | Assess additional providers and schemas in a future collection milestone |
 | TD-010 Security replay | Agent downtime can leave a gap | Revisit bookmark and replay support in collector reliability work |

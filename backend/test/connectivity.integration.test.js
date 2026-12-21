@@ -13,6 +13,7 @@ const express = require('express');
 const { chromium } = require('../../frontend/node_modules/playwright');
 const { closeHttp, configureFixture, loopbackServer } = require('./httpFixture');
 const { openFixtures, prismaMigrate } = require('./disposableDatabase');
+const { assessObservationPair } = require('../src/services/observationIdentity.service');
 
 test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 420000 }, async (t) => {
   assert.equal(process.platform, 'win32');
@@ -465,8 +466,10 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
       assert.match(record.payload.recordId, /^\d+$/);
       assert.ok(+record.occurredAt <= Date.parse(record.payload.observedAt) && Date.parse(record.payload.observedAt) <= +record.createdAt);
     };
+    let heldProcessStart;
     try {
       const startEvent = await wait('fixture process start persisted', () => find('PROCESS_STARTED'));
+      heldProcessStart = startEvent;
       assert.match(startEvent.payload.processName, new RegExp(`^${marker}(?:\\.exe)?$`, 'i'));
       if (startEvent.payload.parentProcessId !== null) assert.equal(startEvent.payload.parentProcessId, process.pid);
       assert.ok(startEvent.occurredAt <= new Date());
@@ -479,7 +482,25 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
       const endEvent = await wait('fixture process termination persisted', () => find('PROCESS_TERMINATED'));
       assert.notEqual(endEvent.producerEventId, startEvent.producerEventId);
       assert.equal(endEvent.source, startEvent.source);
-      if (securityFixture) checkSecurity(await wait('actual Security 4688 persisted', () => find('SECURITY_EVENT_OBSERVED')), child.pid);
+      if (detectionFixture) {
+        const outcome = assessObservationPair(endEvent, startEvent);
+        assert.ok(['POSSIBLY_SAME_PROCESS_INSTANCE', 'UNRESOLVED_IDENTITY'].includes(outcome.relationship));
+        t.diagnostic(JSON.stringify({ identityFixture: 'held-process', source: startEvent.source,
+          startPid: startEvent.payload.processId !== null, startBasename: Boolean(startEvent.payload.processName),
+          startPath: Boolean(startEvent.payload.executablePath), startParentPid: startEvent.payload.parentProcessId !== null,
+          stopBasename: Boolean(endEvent.payload.processName), ...{ relationship: outcome.relationship, code: outcome.explanationCode } }));
+      }
+      if (securityFixture) {
+        const record = await wait('actual Security 4688 persisted', () => find('SECURITY_EVENT_OBSERVED'));
+        checkSecurity(record, child.pid);
+        if (detectionFixture) {
+          const outcome = assessObservationPair(startEvent, record);
+          assert.ok(['POSSIBLY_SAME_PROCESS_INSTANCE', 'UNRESOLVED_IDENTITY'].includes(outcome.relationship));
+          t.diagnostic(JSON.stringify({ identityFixture: 'security-start', version: record.payload.eventVersion,
+            recordIdAvailable: record.payload.recordId !== null, creatorNameAvailable: Boolean(record.payload.parentProcessName),
+            relationship: outcome.relationship, code: outcome.explanationCode }));
+        }
+      }
       assert.equal(await prisma.event.count(), securityFixture ? 3 : 2);
       await owner.page.getByRole('link', { name: /Event logs/ }).click();
       await owner.page.getByRole('combobox').filter({
@@ -516,6 +537,14 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
       const observed = await wait('native IPv4 listener persisted through shared delivery', () =>
         prisma.event.findFirst({ where: { endpointId: endpoint.id, category: 'NETWORK' } }));
       checkNetwork(observed, '127.0.0.1', ipv4Port);
+      if (detectionFixture) {
+        const outcome = assessObservationPair(heldProcessStart, observed);
+        assert.equal(outcome.explanationCode, 'DIFFERENT_PROCESS_IDS');
+        t.diagnostic(JSON.stringify({ identityFixture: 'network-listener', source: observed.source,
+          pid: observed.payload.processId !== null, basename: Boolean(observed.payload.processName),
+          state: observed.payload.state, protocol: observed.payload.protocol, remotePair: observed.payload.remoteAddress !== null,
+          relationship: outcome.relationship, code: outcome.explanationCode }));
+      }
     }
     const initialCount = 2 + Number(Boolean(networkFixture)) + Number(securityFixture);
     await wait('initial collector records acknowledged locally', async () => (await records()).length === 0);
