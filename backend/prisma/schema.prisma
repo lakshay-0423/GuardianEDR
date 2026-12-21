@@ -90,6 +90,8 @@ model Endpoint {
   agentRecoveries AgentRecovery[]
   enrollmentTokens EnrollmentToken[]
 
+  correlationJobs CorrelationJob[]
+  @@unique([id, ownerId])
   @@unique([ownerId, hostname])
   @@index([status, lastSeenAt])
   @@index([connectivity, heartbeatReceivedAt])
@@ -236,8 +238,12 @@ model Event {
   endpoint   Endpoint @relation(fields: [endpointId], references: [id], onDelete: Cascade)
   alerts     Alert[]
   detectionJobs DetectionJob[]
+  correlationAnchors CorrelationJob[]
+  correlationFirst CorrelationFinding[] @relation("CorrelationFirst")
+  correlationSecond CorrelationFinding[] @relation("CorrelationSecond")
 
   @@unique([endpointId, id])
+  @@index([endpointId, category, eventType, occurredAt, id], map: "Event_correlation_candidates_idx")
   @@index([endpointId, occurredAt])
   @@index([eventType, occurredAt])
   @@unique([endpointId, producerEventId])
@@ -272,6 +278,105 @@ enum DetectionConfidence {
   LOW
   MEDIUM
   HIGH
+}
+
+enum CorrelationCategory {
+  PROCESS
+  FILE
+  NETWORK
+  WINDOWS_SECURITY
+}
+
+enum CorrelationEventType {
+  PROCESS_STARTED
+  PROCESS_TERMINATED
+  FILE_CREATED
+  FILE_MODIFIED
+  FILE_DELETED
+  FILE_RENAMED
+  NETWORK_CONNECTION_OBSERVED
+  SECURITY_EVENT_OBSERVED
+}
+
+enum CorrelationRelationship {
+  POSSIBLY_SAME_PROCESS_INSTANCE
+  POSSIBLE_PARENT_CHILD
+  SHARED_EXECUTABLE_NAME
+}
+
+enum CorrelationFailure {
+  TRANSIENT
+  LEASE_EXPIRED
+  INVALID_ANCHOR
+  CANDIDATE_LIMIT
+}
+
+model CorrelationRule {
+  id String @id @default(uuid()) @db.Uuid
+  key String @unique @db.VarChar(100)
+  versions CorrelationRuleVersion[]
+}
+
+model CorrelationRuleVersion {
+  id String @id @default(uuid()) @db.Uuid
+  ruleId String @db.Uuid
+  version Int
+  anchorCategory CorrelationCategory
+  anchorType CorrelationEventType
+  candidateCategory CorrelationCategory
+  candidateType CorrelationEventType
+  relationship CorrelationRelationship
+  windowMs Int
+  maxCandidates Int
+  maxEvidenceBytes Int
+  severity AlertSeverity
+  confidence DetectionConfidence
+  severityRationale String @db.VarChar(500)
+  confidenceRationale String @db.VarChar(500)
+  limitations String @db.VarChar(1000)
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  rule CorrelationRule @relation(fields: [ruleId], references: [id], onDelete: Restrict)
+  jobs CorrelationJob[]
+  @@unique([ruleId, version])
+}
+
+model CorrelationJob {
+  id String @id @default(uuid()) @db.Uuid
+  endpointId String @db.Uuid
+  ownerId String @db.Uuid
+  anchorEventId String @db.Uuid
+  ruleVersionId String @db.Uuid
+  status DetectionJobStatus @default(PENDING)
+  attempts Int @default(0)
+  availableAt DateTime @default(now()) @db.Timestamptz(3)
+  leaseToken String? @db.Uuid
+  leaseExpiresAt DateTime? @db.Timestamptz(3)
+  finishedAt DateTime? @db.Timestamptz(3)
+  failure CorrelationFailure?
+  endpoint Endpoint @relation(fields: [endpointId, ownerId], references: [id, ownerId], onDelete: Restrict, onUpdate: Restrict)
+  anchor Event @relation(fields: [endpointId, anchorEventId], references: [endpointId, id], onDelete: Restrict, onUpdate: Restrict)
+  ruleVersion CorrelationRuleVersion @relation(fields: [ruleVersionId], references: [id], onDelete: Restrict)
+  findings CorrelationFinding[]
+  @@unique([anchorEventId, ruleVersionId])
+  @@unique([id, endpointId, ownerId, ruleVersionId])
+  @@index([ruleVersionId])
+}
+
+model CorrelationFinding {
+  id String @id @default(uuid()) @db.Uuid
+  jobId String @db.Uuid
+  endpointId String @db.Uuid
+  ownerId String @db.Uuid
+  ruleVersionId String @db.Uuid
+  firstEventId String @db.Uuid
+  secondEventId String @db.Uuid
+  relationship CorrelationRelationship
+  evaluatedAt DateTime @default(now()) @db.Timestamptz(3)
+  job CorrelationJob @relation(fields: [jobId, endpointId, ownerId, ruleVersionId], references: [id, endpointId, ownerId, ruleVersionId], onDelete: Restrict, onUpdate: Restrict)
+  first Event @relation("CorrelationFirst", fields: [endpointId, firstEventId], references: [endpointId, id], onDelete: Restrict, onUpdate: Restrict)
+  second Event @relation("CorrelationSecond", fields: [endpointId, secondEventId], references: [endpointId, id], onDelete: Restrict, onUpdate: Restrict)
+  @@unique([endpointId, ruleVersionId, firstEventId, secondEventId], map: "CorrelationFinding_identity_key")
+  @@index([ownerId, evaluatedAt, id])
 }
 
 model DetectionRule {
