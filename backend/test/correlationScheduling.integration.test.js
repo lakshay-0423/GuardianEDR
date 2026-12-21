@@ -41,11 +41,15 @@ const pair = () => {
   });
   return { anchor: sample('process', 0), candidate: sample('security', 500) };
 };
-const post = async (input, client = primary) => {
+const post = async (input, client = primary, discard = false) => {
   const response = await fetch(http.base + '/api/agent/events' + (input.events ? '/batch' : ''), {
     method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + client.token },
     body: JSON.stringify(input), signal: AbortSignal.timeout(12000),
   });
+  if (discard) {
+    await response.body.cancel();
+    return { status: response.status };
+  }
   return { status: response.status, ...(await response.json()) };
 };
 const readJob = (input, client = primary) => db.correlationJob.findFirst({
@@ -224,13 +228,194 @@ test('reverse anchor jobs converge on one persisted canonical finding and unchan
   const jobs = await queue.claim(db, 2, 10000);
   assert.equal(jobs.length, 2);
   assert.ok(jobs.every((job) => job.ruleVersionId === pinned.id));
-  assert.equal(await queue.complete(db, jobs[0], await evaluateJob(db, jobs[0])), 'COMPLETED');
+  const plans = await Promise.all(jobs.map((job) => evaluateJob(db, job)));
+  assert.deepEqual(await Promise.all(jobs.map((job, index) => queue.complete(db, job, plans[index]))),
+    ['COMPLETED', 'COMPLETED']);
   const original = await db.correlationFinding.findFirstOrThrow({ where: { endpointId, ruleVersionId: pinned.id } });
-  assert.equal(await queue.complete(db, jobs[1], await evaluateJob(db, jobs[1])), 'COMPLETED');
+  assert.equal(await queue.complete(db, jobs[1], plans[1]), 'STALE');
   assert.deepEqual(await db.correlationFinding.findMany({ where: { endpointId, ruleVersionId: pinned.id } }), [original]);
 });
 
+const recent = (pid, age = 15000, delta = 0) => {
+  const { anchor, candidate } = pair();
+  const time = Date.now() - age;
+  return {
+    anchor: { ...anchor, occurredAt: new Date(time).toISOString(), payload: { ...anchor.payload, processId: pid } },
+    candidate: { ...candidate, occurredAt: new Date(time + delta).toISOString(), payload: { ...candidate.payload, processId: pid } },
+  };
+};
+const generations = (anchor) => db.correlationJob.findMany({
+  where: { endpointId: primary.endpoint.id, anchor: { producerEventId: anchor.eventId } },
+  orderBy: { generation: 'asc' },
+});
+const openOriginal = async (sample) => {
+  const unrelated = { ...sample.candidate, eventId: randomUUID(), payload: { ...sample.candidate.payload, processId: 9999 } };
+  assert.equal((await post({ events: [sample.anchor, unrelated] })).status, 200);
+  const [job] = await queue.claim(db, 1, 10000);
+  assert.equal(job?.id, (await generations(sample.anchor))[0].id);
+  const plan = await evaluateJob(db, job);
+  assert.equal(plan.outcome, 'NO_MATCH');
+  return { job, plan };
+};
+
+test('reconciliation recovers an equal-time late candidate after lost acknowledgment and a worker crash', async () => {
+  const sample = recent(5454);
+  const { job, plan } = await openOriginal(sample);
+  assert.equal(await queue.complete(db, job, plan), 'COMPLETED');
+  const [original] = await generations(sample.anchor);
+  assert.equal(original.result.outcome, 'NO_MATCH');
+
+  assert.equal((await post(sample.candidate, secondary)).status, 201);
+  assert.equal((await generations(sample.anchor)).length, 1);
+  assert.equal((await post(sample.candidate, primary, true)).status, 201);
+  assert.equal((await post(sample.candidate)).status, 200);
+  const [unchanged, follow] = await generations(sample.anchor);
+  assert.deepEqual(unchanged, original);
+  assert.equal(follow.generation, 1);
+  assert.equal(follow.ruleVersionId, original.ruleVersionId);
+  const trigger = await db.event.findUniqueOrThrow({
+    where: { endpointId_producerEventId: { endpointId: primary.endpoint.id, producerEventId: sample.candidate.eventId } },
+  });
+  assert.equal(follow.triggerEventId, trigger.id);
+
+  const interrupted = await crash('evaluation');
+  assert.equal(interrupted.job.id, follow.id);
+  assert.equal(await countFindings(follow), 0);
+  const reclaimed = await recover();
+  assert.equal(reclaimed.id, follow.id);
+  assert.equal(await queue.complete(db, interrupted.job, interrupted.plan), 'STALE');
+  assert.equal(await queue.complete(db, reclaimed, await evaluateJob(db, reclaimed)), 'COMPLETED');
+  const finding = await db.correlationFinding.findFirstOrThrow({ where: { jobId: follow.id } });
+  assert.equal(finding.evidence.eventId, trigger.id);
+  assert.equal(finding.evidence.deltaMs, 0);
+  assert.equal((await post({ ...sample.candidate, eventId: randomUUID() })).status, 201);
+  assert.equal((await generations(sample.anchor)).length, 2);
+  assert.deepEqual(await db.correlationFinding.findUniqueOrThrow({ where: { id: finding.id } }), finding);
+});
+
+test('reconciliation fences a processing snapshot and rejects duplicate or foreign triggers', async () => {
+  const sample = recent(5455, 14000, 2000);
+  const { job, plan } = await openOriginal(sample);
+  const outcomes = await Promise.all([post(sample.candidate), post(sample.candidate)]);
+  assert.deepEqual(outcomes.map(({ status }) => status).sort(), [200, 201]);
+  const [primaryJob, follow] = await generations(sample.anchor);
+  assert.equal(primaryJob.status, 'PROCESSING');
+  assert.equal(follow.generation, 1);
+  const { id, ownerId, endpointId, anchorEventId, ruleVersionId, triggerEventId } = follow;
+  await assert.rejects(db.correlationJob.create({
+    data: { ownerId, endpointId, anchorEventId, ruleVersionId, generation: 1, triggerEventId },
+  }), { code: 'P2002' });
+  await assert.rejects(db.correlationJob.update({
+    where: { id }, data: { triggerEventId: anchorEventId },
+  }), /immutable/);
+  const foreignTrigger = await db.event.findFirstOrThrow({ where: { endpointId: secondary.endpoint.id, category: 'WINDOWS_SECURITY' } });
+  await assert.rejects(db.correlationJob.create({
+    data: { ownerId, endpointId, anchorEventId, ruleVersionId, generation: 1, triggerEventId: foreignTrigger.id },
+  }), /outside rule scope/);
+  const [worker] = await queue.claim(db, 1, 10000);
+  assert.equal(worker.id, follow.id);
+  const replayPlan = await evaluateJob(db, worker);
+  assert.equal(replayPlan.matches, 1);
+  assert.deepEqual(await Promise.all([queue.complete(db, job, plan), queue.complete(db, worker, replayPlan)]),
+    ['COMPLETED', 'COMPLETED']);
+  assert.equal(await countFindings(primaryJob), 0);
+  assert.equal(await countFindings(worker), 1);
+});
+
+test('reconciliation preserves out-of-horizon Events and avoids crossing a deployment pin change', async () => {
+  const old = recent(5456, 125000);
+  const { job, plan } = await openOriginal(old);
+  assert.equal(await queue.complete(db, job, plan), 'COMPLETED');
+  assert.equal((await post(old.candidate)).status, 201);
+  assert.equal((await generations(old.anchor)).length, 1);
+
+  const sample = recent(5457, 13000);
+  const original = await openOriginal(sample);
+  const configuration = require('../src/services/correlationScheduling.service');
+  const config = { CORRELATION_SCHEDULING_ENABLED: true, CORRELATION_OWNER_VERSIONS: [[primary.endpoint.ownerId, newer.id]],
+    CORRELATION_OWNER_PENDING_LIMIT: 100, CORRELATION_SETTLE_MS: 0 };
+  await db.$transaction(async (tx) => {
+    const { eventId, occurredAt, ...event } = sample.candidate;
+    const inserted = await tx.event.create({ data: {
+      ...event, occurredAt: new Date(occurredAt), producerEventId: eventId, endpointId: primary.endpoint.id,
+    } });
+    const versions = await configuration.selectVersions(tx, primary.endpoint.ownerId, config);
+    const outcome = await configuration.enqueue(tx, {
+      ownerId: primary.endpoint.ownerId, endpointId: primary.endpoint.id, events: [inserted], versions, config,
+    });
+    assert.equal(outcome.count, 0);
+  });
+  assert.equal((await generations(sample.anchor)).length, 1);
+  const pinned = await evaluateJob(db, original.job);
+  assert.equal(pinned.rule.id, version.id);
+  assert.equal(pinned.matches, 1);
+  assert.equal(await queue.complete(db, original.job, pinned), 'COMPLETED');
+});
+
+test('reconciliation adds a distinct overlapping pair without replacing an existing finding', async () => {
+  const network = await registerCrossFamilyRule(db, 'process-network-sample');
+  const { anchor } = recent(5458, 10000);
+  const sample = (port) => ({
+    ...fixtures.network, eventId: randomUUID(), occurredAt: anchor.occurredAt,
+    payload: { ...fixtures.network.payload, localPort: port, processId: anchor.payload.processId, processName: 'fixture' },
+  });
+  const { endpoint: { id: endpointId, ownerId } } = secondary;
+  assert.equal((await post({ events: [anchor, sample(5011)] }, secondary)).status, 200);
+  const stored = await db.event.findUniqueOrThrow({ where: { endpointId_producerEventId: { endpointId, producerEventId: anchor.eventId } } });
+  const data = { ownerId, endpointId, anchorEventId: stored.id, ruleVersionId: network.id };
+  const initial = await db.correlationJob.create({ data });
+  const [claimed] = await queue.claim(db, 1, 10000);
+  assert.equal(claimed.id, initial.id);
+  assert.equal(await queue.complete(db, claimed, await evaluateJob(db, claimed)), 'COMPLETED');
+  const prior = await db.correlationFinding.findFirstOrThrow({ where: { jobId: initial.id } });
+  const { eventId, occurredAt, ...wire } = sample(5012);
+  await db.$transaction(async (tx) => {
+    const inserted = await tx.event.create({ data: { ...wire, endpointId, producerEventId: eventId, occurredAt: new Date(occurredAt) } });
+    const { enqueue } = require('../src/services/correlationScheduling.service');
+    assert.equal((await enqueue(tx, { ownerId, endpointId, events: [inserted], versions: [network],
+      config: { CORRELATION_OWNER_PENDING_LIMIT: 100, CORRELATION_SETTLE_MS: 0 } })).reconciled, 1);
+  });
+  const [follow] = await queue.claim(db, 1, 10000);
+  assert.equal(follow.generation, 1);
+  const plan = await evaluateJob(db, follow);
+  assert.equal(plan.matches, 2);
+  assert.equal(await queue.complete(db, follow, plan), 'COMPLETED');
+  assert.deepEqual(await db.correlationFinding.findUniqueOrThrow({ where: { id: prior.id } }), prior);
+  assert.equal(await countFindings(follow), 1);
+  assert.equal((await db.correlationJob.findUniqueOrThrow({ where: { id: follow.id } })).result.newFindings, 1);
+  assert.equal(await db.correlationFinding.count({ where: { endpointId, ruleVersionId: network.id } }), 2);
+});
+
+test('reconciliation reports saturation and commits only the bounded number of follow-ups', async () => {
+  const { endpoint: { id: endpointId, ownerId } } = secondary;
+  const { anchor, candidate } = recent(5459, 5000);
+  const stored = await db.event.createManyAndReturn({
+    data: Array.from({ length: 34 }, () => ({
+      endpointId, producerEventId: randomUUID(), category: anchor.category, eventType: anchor.eventType,
+      schemaVersion: anchor.schemaVersion, source: anchor.source, occurredAt: new Date(anchor.occurredAt), payload: anchor.payload,
+    })),
+    select: { id: true },
+  });
+  const ids = stored.map(({ id }) => id);
+  await db.correlationJob.createMany({ data: ids.map((anchorEventId) => ({
+    endpointId, ownerId, anchorEventId, ruleVersionId: version.id, status: 'COMPLETED', attempts: 1, finishedAt: new Date(),
+  })) });
+  const { eventId, occurredAt, ...wire } = candidate;
+  const admission = await db.$transaction(async (tx) => {
+    const inserted = await tx.event.create({ data: { ...wire, endpointId, producerEventId: eventId, occurredAt: new Date(occurredAt) } });
+    const { enqueue } = require('../src/services/correlationScheduling.service');
+    return enqueue(tx, { ownerId, endpointId, events: [inserted], versions: [version],
+      config: { CORRELATION_OWNER_PENDING_LIMIT: 100, CORRELATION_SETTLE_MS: 0 } });
+  });
+  assert.deepEqual(admission, { count: 32, reconciled: 32, capped: true });
+  assert.equal(await db.correlationJob.count({ where: { anchorEventId: { in: ids }, generation: 1 } }), 32);
+  for (let index = 0; index < 2; index++) {
+    for (const job of await queue.claim(db, 16, 10000)) await queue.fail(db, job, 'CANDIDATE_LIMIT', true);
+  }
+});
+
 test('failed completion atomically rolls back evidence, and evaluation failures stay classified', async () => {
+  const before = (await queue.backlog(db)).failed;
   const { anchor } = await accepted();
   const [job] = await queue.claim(db, 1, 10000);
   const plan = await evaluateJob(db, job);
@@ -261,7 +446,7 @@ test('failed completion atomically rolls back evidence, and evaluation failures 
     assert.equal(state.failure, attempt < 5 ? 'CANDIDATE_UNAVAILABLE' : 'RETRIES_EXHAUSTED');
   }
   assert.equal((await readJob(missing)).status, 'FAILED');
-  assert.equal((await queue.backlog(db)).failed, 1);
+  assert.equal((await queue.backlog(db)).failed, before + 1);
   for (const [code, reason] of [['INVALID_RULE', 'INVALID_RULE'], ['INVALID_CANDIDATE_OBSERVATION', 'INVALID_ANCHOR'],
     ['CONTEXT_LIMIT_EXCEEDED', 'CANDIDATE_LIMIT'], ['CANDIDATE_READ_FAILED', 'TRANSIENT']]) {
     assert.equal(failureFor({ code, outcome: 'EVALUATION_ERROR' }).reason, reason);

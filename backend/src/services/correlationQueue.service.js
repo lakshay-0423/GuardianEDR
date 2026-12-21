@@ -71,15 +71,15 @@ const complete = async (db, job, plan) => {
       if (matches.length !== plan.matches || matches.length > 64 || matches.some(({ anchorId }) => anchorId !== anchorEventId)) {
         throw new Error('Invalid correlation match evidence');
       }
-      if (matches.length) await tx.correlationFinding.createMany({
+      const { count: newFindings } = matches.length ? await tx.correlationFinding.createMany({
         data: matches.map((evidence) => ({
           ...scope, ...canonicalEvidence(anchorEventId, evidence.eventId), jobId: job.id,
           relationship: plan.rule.relationship, evidence,
-        })),
+        })).sort((a, b) => a.firstEventId.localeCompare(b.firstEventId) || a.secondEventId.localeCompare(b.secondEventId)),
         skipDuplicates: true,
-      });
+      }) : { count: 0 };
       const result = JSON.stringify({ outcome: plan.outcome, code: plan.code, examined: plan.examined,
-        matches: plan.matches, omitted: plan.omitted ?? 0, incomplete: Boolean(plan.incomplete) });
+        matches: plan.matches, newFindings, omitted: plan.omitted ?? 0, incomplete: Boolean(plan.incomplete) });
       const completed = await tx.$executeRaw`
         UPDATE "CorrelationJob" SET status = 'COMPLETED', "finishedAt" = clock_timestamp(),
           "leaseToken" = NULL, "leaseExpiresAt" = NULL, result = ${result}::jsonb WHERE ${fence(job)}

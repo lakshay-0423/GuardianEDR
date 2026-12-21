@@ -86,6 +86,26 @@ test('populated migration preserves Event, policy, Detection, and generated Aler
     severity: 'LOW', type: 'fixture', title: 'Historical generated Alert',
   } });
   const activity = await upgrade.alertStatusTransition.findMany({ where: { alertId: alert.id } });
+  prismaMigrate('deploy', upgradeUrl, previousMigrationSchema('20261221140000_correlation_late_arrivals'));
+  const otherEvent = await event(upgrade, machine, 'WINDOWS_SECURITY');
+  const { key: priorKey, row } = prepareCorrelationRule(definition);
+  const priorRule = await upgrade.correlationRule.create({ data: { key: priorKey } });
+  const priorVersion = await upgrade.correlationRuleVersion.create({ data: { ...row, ruleId: priorRule.id } });
+  const jobId = randomUUID();
+  const findingId = randomUUID();
+  const pair = canonicalEvidence(source.id, otherEvent.id);
+  await upgrade.$executeRaw`INSERT INTO "CorrelationJob"
+    (id, "endpointId", "ownerId", "anchorEventId", "ruleVersionId", status, attempts, "leaseToken", "leaseExpiresAt")
+    VALUES (${jobId}::uuid, ${machine.id}::uuid, ${machine.ownerId}::uuid, ${source.id}::uuid, ${priorVersion.id}::uuid,
+      'PROCESSING', 1, gen_random_uuid(), now() + interval '1 minute')`;
+  await upgrade.$executeRaw`INSERT INTO "CorrelationFinding"
+    (id, "jobId", "endpointId", "ownerId", "ruleVersionId", "firstEventId", "secondEventId", relationship, evidence)
+    VALUES (${findingId}::uuid, ${jobId}::uuid, ${machine.id}::uuid, ${machine.ownerId}::uuid, ${priorVersion.id}::uuid,
+      ${pair.firstEventId}::uuid, ${pair.secondEventId}::uuid, 'POSSIBLY_SAME_PROCESS_INSTANCE', '{"fixture":true}'::json)`;
+  await upgrade.$executeRaw`UPDATE "CorrelationJob" SET status = 'COMPLETED', "finishedAt" = now(),
+    "leaseToken" = NULL, "leaseExpiresAt" = NULL WHERE id = ${jobId}::uuid`;
+  const [oldJob] = await upgrade.$queryRaw`SELECT * FROM "CorrelationJob" WHERE id = ${jobId}::uuid`;
+  const [oldFinding] = await upgrade.$queryRaw`SELECT * FROM "CorrelationFinding" WHERE id = ${findingId}::uuid`;
   prismaMigrate('deploy', upgradeUrl);
   assert.match(prismaMigrate('status', upgradeUrl), /up to date/i);
   assert.deepEqual(await upgrade.event.findUniqueOrThrow({ where: { id: source.id } }), source);
@@ -94,7 +114,10 @@ test('populated migration preserves Event, policy, Detection, and generated Aler
   assert.deepEqual(await upgrade.detection.findUniqueOrThrow({ where: { id: detection.id } }), detection);
   assert.deepEqual(await upgrade.alert.findUniqueOrThrow({ where: { id: alert.id } }), alert);
   assert.deepEqual(await upgrade.alertStatusTransition.findMany({ where: { alertId: alert.id } }), activity);
-  assert.equal(await upgrade.correlationFinding.count(), 0);
+  assert.deepEqual(await upgrade.correlationJob.findUniqueOrThrow({ where: { id: jobId } }),
+    { ...oldJob, generation: 0, triggerEventId: null });
+  assert.deepEqual(await upgrade.correlationFinding.findUniqueOrThrow({ where: { id: findingId } }), oldFinding);
+  assert.equal(await upgrade.correlationFinding.count(), 1);
 });
 
 test('rule grammar is strict, bounded, and backed by immutable version rows', async () => {

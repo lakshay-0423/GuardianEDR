@@ -59,13 +59,16 @@ const withScheduling = async (identity, operation) => {
       events: [], duplicates: 0, versions: await correlation.selectVersions(db, ownerId, env), observations: [] };
     const response = await operation(db, endpointId, scheduling);
     if (scheduling.events.length) await db.detectionJob.createMany({ data: scheduling.events });
-    if (scheduling.observations.length) await correlation.enqueue(db, {
+    const correlationResult = scheduling.observations.length ? await correlation.enqueue(db, {
       endpointId, ownerId, events: scheduling.observations, versions: scheduling.versions, config: env,
-    });
-    return { response, scheduled: scheduling.events.length, duplicates: scheduling.duplicates };
+    }) : null;
+    return { response, scheduled: scheduling.events.length, duplicates: scheduling.duplicates, correlationResult };
   });
   if (committed.scheduled || committed.duplicates) {
     logger.debug('Detection scheduling committed', { scheduled: committed.scheduled, duplicateSchedulingPrevented: committed.duplicates });
+  }
+  if (committed.correlationResult?.capped) {
+    logger.warn('Correlation reconciliation admission capped', { scheduled: committed.correlationResult.reconciled });
   }
   return committed.response;
 };

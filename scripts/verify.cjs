@@ -115,6 +115,10 @@ const modes = {
   detection: async () => { buildBackend(); await integration([detection]); },
   'correlation:schema': async () => { buildBackend(); await integration([correlation]); },
   'correlation:scheduling': async () => { buildBackend(); await integration([correlationScheduling]); },
+  'correlation:reconciliation': async () => {
+    buildBackend();
+    await integration([[correlationScheduling[0], 'test:correlation-reconciliation', correlationScheduling[2]]]);
+  },
   'correlation:rules': () => node('Cross-family correlation rule tests', ['--test', 'backend/test/crossFamilyCorrelationRules.unit.test.js']),
   'correlation:evaluator': async () => {
     buildBackend();

@@ -19,7 +19,7 @@ After current agent authorization, ingestion resolves the owner's configured imm
 
 The scheduler serializes admission for one owner across endpoints. It rejects a full owner backlog with HTTP 503, rolling back the entire transaction so the agent can retry. A failed enqueue also rolls back Event and Detection job persistence. Duplicate or conflicting telemetry keeps the original outcome and does not enqueue again. Legacy and previously committed Events receive no new jobs through activation or delivery replay.
 
-Updating the deployment assignments changes only future enqueue. Earlier jobs keep their original rule version. The settle period increases the opportunity for candidate delivery before the first claim. Evaluation views the committed database at each attempt. There is no retroactive requeue of completed jobs for later-arriving candidates, and this milestone does not establish a late-arrival watermark. Candidate rows with earlier occurrence timestamps can still be used when they are visible in the evaluator's snapshot.
+Updating the deployment assignments changes only future enqueue. Earlier jobs keep their original rule version. The settle period increases the opportunity for candidate delivery before the first claim. Evaluation views the committed database at each attempt. Prompt 54 adds [bounded late-arrival follow-up](correlation-late-arrivals.md) for eligible pinned anchors. Earlier jobs and findings remain immutable.
 
 ## Worker and failure handling
 

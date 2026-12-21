@@ -238,7 +238,8 @@ model Event {
   endpoint   Endpoint @relation(fields: [endpointId], references: [id], onDelete: Cascade)
   alerts     Alert[]
   detectionJobs DetectionJob[]
-  correlationAnchors CorrelationJob[]
+  correlationAnchors CorrelationJob[] @relation("CorrelationAnchor")
+  correlationTriggers CorrelationJob[] @relation("CorrelationTrigger")
   correlationFirst CorrelationFinding[] @relation("CorrelationFirst")
   correlationSecond CorrelationFinding[] @relation("CorrelationSecond")
 
@@ -349,6 +350,8 @@ model CorrelationJob {
   endpointId String @db.Uuid
   ownerId String @db.Uuid
   anchorEventId String @db.Uuid
+  triggerEventId String? @db.Uuid
+  generation Int @default(0)
   ruleVersionId String @db.Uuid
   status DetectionJobStatus @default(PENDING)
   attempts Int @default(0)
@@ -359,10 +362,11 @@ model CorrelationJob {
   failure CorrelationFailure?
   result Json?
   endpoint Endpoint @relation(fields: [endpointId, ownerId], references: [id, ownerId], onDelete: Restrict, onUpdate: Restrict)
-  anchor Event @relation(fields: [endpointId, anchorEventId], references: [endpointId, id], onDelete: Restrict, onUpdate: Restrict)
+  anchor Event @relation("CorrelationAnchor", fields: [endpointId, anchorEventId], references: [endpointId, id], onDelete: Restrict, onUpdate: Restrict)
+  trigger Event? @relation("CorrelationTrigger", fields: [endpointId, triggerEventId], references: [endpointId, id], onDelete: Restrict, onUpdate: Restrict)
   ruleVersion CorrelationRuleVersion @relation(fields: [ruleVersionId], references: [id], onDelete: Restrict)
   findings CorrelationFinding[]
-  @@unique([anchorEventId, ruleVersionId])
+  @@unique([anchorEventId, ruleVersionId, generation], map: "CorrelationJob_anchor_version_generation_key")
   @@unique([id, endpointId, ownerId, ruleVersionId])
   @@index([ruleVersionId])
 }
@@ -381,7 +385,7 @@ model CorrelationFinding {
   job CorrelationJob @relation(fields: [jobId, endpointId, ownerId, ruleVersionId], references: [id, endpointId, ownerId, ruleVersionId], onDelete: Restrict, onUpdate: Restrict)
   first Event @relation("CorrelationFirst", fields: [endpointId, firstEventId], references: [endpointId, id], onDelete: Restrict, onUpdate: Restrict)
   second Event @relation("CorrelationSecond", fields: [endpointId, secondEventId], references: [endpointId, id], onDelete: Restrict, onUpdate: Restrict)
-  @@unique([endpointId, ruleVersionId, firstEventId, secondEventId], map: "CorrelationFinding_identity_key")
+  @@unique([endpointId, ruleVersionId, firstEventId, secondEventId, relationship], map: "CorrelationFinding_identity_key")
   @@index([ownerId, evaluatedAt, id])
 }
 
