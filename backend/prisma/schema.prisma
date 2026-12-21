@@ -309,6 +309,9 @@ enum CorrelationFailure {
   LEASE_EXPIRED
   INVALID_ANCHOR
   CANDIDATE_LIMIT
+  CANDIDATE_UNAVAILABLE
+  INVALID_RULE
+  RETRIES_EXHAUSTED
 }
 
 model CorrelationRule {
@@ -353,6 +356,7 @@ model CorrelationJob {
   leaseExpiresAt DateTime? @db.Timestamptz(3)
   finishedAt DateTime? @db.Timestamptz(3)
   failure CorrelationFailure?
+  result Json?
   endpoint Endpoint @relation(fields: [endpointId, ownerId], references: [id, ownerId], onDelete: Restrict, onUpdate: Restrict)
   anchor Event @relation(fields: [endpointId, anchorEventId], references: [endpointId, id], onDelete: Restrict, onUpdate: Restrict)
   ruleVersion CorrelationRuleVersion @relation(fields: [ruleVersionId], references: [id], onDelete: Restrict)
@@ -371,6 +375,7 @@ model CorrelationFinding {
   firstEventId String @db.Uuid
   secondEventId String @db.Uuid
   relationship CorrelationRelationship
+  evidence Json? @db.Json
   evaluatedAt DateTime @default(now()) @db.Timestamptz(3)
   job CorrelationJob @relation(fields: [jobId, endpointId, ownerId, ruleVersionId], references: [id, endpointId, ownerId, ruleVersionId], onDelete: Restrict, onUpdate: Restrict)
   first Event @relation("CorrelationFirst", fields: [endpointId, firstEventId], references: [endpointId, id], onDelete: Restrict, onUpdate: Restrict)

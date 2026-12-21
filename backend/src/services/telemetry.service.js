@@ -5,6 +5,7 @@ const { eventFields, projectEvent } = require('./eventProjection');
 const env = require('../config/env');
 const logger = require('../config/logger');
 const { resolvePolicy } = require('./ownerDetection.service');
+const correlation = require('./correlationScheduling.service');
 
 // Only validated producer fields enter this record. The database sets createdAt.
 const normalize = (endpointId, input) => ({
@@ -42,6 +43,7 @@ const persistEvent = async (db, endpointId, input, scheduling) => {
     select: eventFields,
   });
   if (!sameContent(event, data)) throw new HttpError(409, 'Producer event identity conflicts with an existing event');
+  if (count && scheduling.versions.length) scheduling.observations.push({ id: event.id, ...data });
   if (scheduling.policyRevisionId) {
     if (count) scheduling.events.push({ eventId: event.id, endpointId, policyRevisionId: scheduling.policyRevisionId,
       maxAttempts: env.DETECTION_MAX_ATTEMPTS });
@@ -54,9 +56,12 @@ const withScheduling = async (identity, operation) => {
   const committed = await authorizedOperation(identity, async (db, endpointId, ownerId) => {
     const policy = env.DETECTION_SCHEDULING_ENABLED && await resolvePolicy(db, ownerId);
     const scheduling = { policyRevisionId: policy?.enabled && (policy.scope === 'GLOBAL' || policy.enabledRules) ? policy.id : null,
-      events: [], duplicates: 0 };
+      events: [], duplicates: 0, versions: await correlation.selectVersions(db, ownerId, env), observations: [] };
     const response = await operation(db, endpointId, scheduling);
     if (scheduling.events.length) await db.detectionJob.createMany({ data: scheduling.events });
+    if (scheduling.observations.length) await correlation.enqueue(db, {
+      endpointId, ownerId, events: scheduling.observations, versions: scheduling.versions, config: env,
+    });
     return { response, scheduled: scheduling.events.length, duplicates: scheduling.duplicates };
   });
   if (committed.scheduled || committed.duplicates) {

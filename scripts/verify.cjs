@@ -76,6 +76,9 @@ const detectionScheduling = ['Detection scheduling and crash recovery', 'test:de
 const correlation = ['Correlation schema and populated upgrade', 'test:correlation-schema', [
   'GUARDIAN_CORRELATION_TEST_DATABASE_URL', 'GUARDIAN_CORRELATION_UPGRADE_DATABASE_URL',
 ]];
+const correlationScheduling = ['Correlation scheduling and recovery', 'test:correlation-scheduling', [
+  'GUARDIAN_CORRELATION_SCHEDULING_TEST_DATABASE_URL',
+]];
 const telemetryWorkload = async (mode, detectionRun = false, profile) => {
   if (!windows) throw new Error('Telemetry workload verification requires Windows DPAPI');
   if (mode === 'performance') buildFrontend();
@@ -111,6 +114,7 @@ const modes = {
   migrations: async () => { buildBackend(); await integration([enrollment, socket, detection]); },
   detection: async () => { buildBackend(); await integration([detection]); },
   'correlation:schema': async () => { buildBackend(); await integration([correlation]); },
+  'correlation:scheduling': async () => { buildBackend(); await integration([correlationScheduling]); },
   'correlation:evaluator': async () => {
     buildBackend();
     node('Correlation evaluator unit tests', ['--test', 'backend/test/correlationEvaluator.unit.test.js']);
@@ -167,7 +171,7 @@ const modes = {
     process.env.GUARDIAN_SECURITY_FIXTURE = '1';
     await integration([collectors]);
   },
-  server: async () => { buildBackend(); unit(); await integration([enrollment, rest, socket, detection, detectionScheduling, correlation]); },
+  server: async () => { buildBackend(); unit(); await integration([enrollment, rest, socket, detection, detectionScheduling, correlation, correlationScheduling]); },
   'phase6:native': async () => {
     if (!windows || process.env.GUARDIAN_SECURITY_FIXTURE !== '1') {
       throw new Error('Phase 6 native acceptance requires the explicitly authorized Windows Security fixture');
@@ -187,7 +191,7 @@ const modes = {
   all: async () => {
     if (!windows) throw new Error('The general regression suite requires Windows. Use server, frontend and browser separately on Linux.');
     buildBackend(); unit(); frontendTests(); buildFrontend(); agent();
-    await integration([enrollment, rest, socket, detection, detectionScheduling, correlation, browser]);
+    await integration([enrollment, rest, socket, detection, detectionScheduling, correlation, correlationScheduling, browser]);
   },
 };
 

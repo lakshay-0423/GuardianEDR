@@ -12,6 +12,7 @@
     "test": "node --test test/enrollment.unit.test.js test/authorization.unit.test.js test/websocket.unit.test.js test/fixtureSafety.unit.test.js test/telemetry.unit.test.js test/detectionRule.unit.test.js test/detectionEvaluator.unit.test.js test/processDetectionRules.unit.test.js test/fileDetectionRules.unit.test.js test/networkDetectionRules.unit.test.js test/securityDetectionRules.unit.test.js test/detectionExplanation.unit.test.js test/detectionQuality.unit.test.js test/observationIdentity.unit.test.js test/correlationEvaluator.unit.test.js",
     "test:detection": "node --test --test-timeout=180000 test/detection.integration.test.js",
     "test:correlation-schema": "node --test --test-timeout=180000 test/correlationSchema.integration.test.js",
+    "test:correlation-scheduling": "node --test --test-timeout=180000 test/correlationScheduling.integration.test.js",
     "test:detection-scheduling": "node --test --test-timeout=90000 test/detectionScheduling.integration.test.js",
     "test:integration": "node --test --test-timeout=90000 test/enrollment.integration.test.js",
     "test:authorization": "node --test --test-timeout=90000 test/authorization.integration.test.js",

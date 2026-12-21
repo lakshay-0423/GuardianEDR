@@ -4,8 +4,8 @@
 |---|---|
 | CorrelationRule | Immutable UUID and unique trusted `builtin.` key. Prompt 50 provides no registration endpoint and seeds no rules. |
 | CorrelationRuleVersion | Immutable version and typed anchor/candidate category and event tuples, relationship predicate, window, candidate/evidence budgets, severity, confidence, rationale, and limitations. Jobs pin the version by foreign key. |
-| CorrelationJob | Owner, endpoint, normalized anchor Event, and pinned version. Unique per anchor and version. Supports pending, processing, retry, completed, and failed states, with an attempt count, availability, paired lease token/expiry, terminal time, and sanitized failure enum. |
-| CorrelationFinding | Immutable pair of existing Event UUIDs with a relationship, evaluating job, pinned version, endpoint, owner, and evaluation time. Evidence consists of two typed references and the relationship. |
+| CorrelationJob | Owner, endpoint, normalized anchor Event, and pinned version. Unique per anchor and version. Supports pending, processing, retry, completed, and failed states, with an attempt count, availability, paired lease token/expiry, terminal time, sanitized failure enum, and a bounded completion summary. |
+| CorrelationFinding | Immutable pair of existing Event UUIDs with a relationship, evaluating job, pinned version, endpoint, owner, and evaluation time. Prompt 52 also stores bounded evaluator evidence alongside the typed references for new runtime findings. |
 
 The strict declarative validator rejects unknown fields, invalid categories and event types, and executable grammar. The database restricts windows to 1–30,000 ms, candidate count to 1–64, evidence budget to 256–1,024 bytes, and confidence to LOW. Severity and confidence each require a bounded rationale. File metadata has no process relationship supported by the Prompt 49 assessor, so file rules are unavailable in this grammar. Eligible predicates are `POSSIBLY_SAME_PROCESS_INSTANCE`, `POSSIBLE_PARENT_CHILD`, and `SHARED_EXECUTABLE_NAME`. The database checks typed references, relationship, and time window. A future evaluator must assess the evidence before writing it.
 

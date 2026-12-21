@@ -6,6 +6,7 @@ const logger = require('./config/logger');
 const { initializeWebSocketServer } = require('./websocket');
 const prisma = require('./config/prisma');
 const { startDetectionWorker, configFromEnv } = require('./services/detectionWorker.service');
+const correlation = require('./services/correlationWorker.service');
 
 const server = app.listen(env.PORT, () => {
   logger.info('Guardian EDR backend started', {
@@ -16,13 +17,14 @@ const server = app.listen(env.PORT, () => {
 
 const webSocketServer = initializeWebSocketServer(server);
 const detectionWorker = startDetectionWorker({ db: prisma, logger, config: configFromEnv(env) });
+const correlationWorker = correlation.startCorrelationWorker({ db: prisma, logger, config: correlation.configFromEnv(env) });
 
 let shuttingDown = false;
 const shutdown = (signal) => {
   if (shuttingDown) return;
   shuttingDown = true;
   logger.info('Shutdown signal received', { signal });
-  const draining = detectionWorker.stop();
+  const draining = Promise.all([detectionWorker.stop(), correlationWorker.stop()]);
   webSocketServer.close();
   const deadline = setTimeout(() => {
     logger.warn('Backend shutdown deadline exceeded');

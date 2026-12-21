@@ -1,5 +1,6 @@
 const { z } = require('zod');
 const { isIP } = require('node:net');
+const MAX_TELEMETRY_BATCH_EVENTS = 100;
 
 const boundedText = (length) => z.string().max(length).refine((value) => !value.includes('\0'), 'NUL characters are unsupported');
 const nullableText = (length) => boundedText(length).nullable();
@@ -157,4 +158,5 @@ const supportsTelemetry = (version, category, eventType, source) => {
 const parsePersistedPayload = (version, category, type, payload) =>
   registry.get(version)?.get(category)?.types.get(type)?.safeParse(payload);
 
-module.exports = { agentTelemetrySchema, normalizedSchema, productionSchema, processTypes, supportsTelemetry, parsePersistedPayload };
+module.exports = { MAX_TELEMETRY_BATCH_EVENTS, agentTelemetrySchema, normalizedSchema, productionSchema, processTypes,
+  supportsTelemetry, parsePersistedPayload };
