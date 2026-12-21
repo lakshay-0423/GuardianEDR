@@ -1,6 +1,8 @@
 const prisma = require('../config/prisma');
 const HttpError = require('../utils/httpError');
 const { getDashboardEndpointFilter } = require('./endpointAccess.service');
+const { publish } = require('../websocket/publications');
+const logger = require('../config/logger');
 
 const transitions = { OPEN: ['IN_PROGRESS', 'CLOSED'], IN_PROGRESS: ['CLOSED'], CLOSED: ['OPEN'] };
 const kinds = {
@@ -35,6 +37,13 @@ const checkFindings = async (tx, ownerId, endpointId, refs) => {
 const linkData = (caseId, endpointId, revision, { kind, findingId }) =>
   ({ caseId, endpointId, kind, [kinds[kind].column]: findingId, linkedRevision: revision });
 
+const notifyCase = (result) => {
+  if (!result.replayed) {
+    try { publish('case.changed', result.case.endpointId); } catch { logger.warn('Case notification enqueue failed'); }
+  }
+  return result;
+};
+
 const createCase = (ownerId, { requestId, title, description = null, endpointId, findings }) =>
   prisma.$transaction(async (tx) => {
     const [endpoint] = await tx.$queryRaw`
@@ -55,7 +64,7 @@ const createCase = (ownerId, { requestId, title, description = null, endpointId,
     if (findings.length) await tx.caseFinding.createMany({ data: findings.map((item) => linkData(row.id, endpointId, 0, item)) });
     await record(tx, ownerId, row.id, requestId, 0, 'CREATED', { status: 'OPEN' });
     return { case: project(row), replayed: false };
-  });
+  }).then(notifyCase);
 
 const mutateCase = (ownerId, id, type, input) => prisma.$transaction(async (tx) => {
   const [lock] = await tx.$queryRaw`
@@ -110,7 +119,7 @@ const mutateCase = (ownerId, id, type, input) => prisma.$transaction(async (tx) 
   const updated = await tx.investigationCase.update({ where: { id }, data: { revision, status: nextStatus }, select: fields });
   await record(tx, ownerId, id, requestId, revision, type, activity);
   return { case: project(updated), association: link ? association(link) : null, replayed: false };
-});
+}).then(notifyCase);
 
 const getCase = async (ownerId, id, db = prisma) => {
   const row = await db.investigationCase.findFirst({ where: scope(ownerId, id), select: fields });

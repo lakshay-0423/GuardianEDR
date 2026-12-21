@@ -6,6 +6,7 @@ const env = require('../config/env');
 const logger = require('../config/logger');
 const { resolvePolicy } = require('./ownerDetection.service');
 const correlation = require('./correlationScheduling.service');
+const { publish } = require('../websocket/publications');
 
 // Only validated producer fields enter this record. The database sets createdAt.
 const normalize = (endpointId, input) => ({
@@ -34,6 +35,7 @@ const persistEvent = async (db, endpointId, input, scheduling) => {
   const data = normalize(endpointId, input);
   if (!data.producerEventId) {
     const event = await db.event.create({ data, select: eventFields });
+    scheduling.inserted = true;
     return { event: projectEvent(event), duplicate: false };
   }
 
@@ -43,6 +45,7 @@ const persistEvent = async (db, endpointId, input, scheduling) => {
     select: eventFields,
   });
   if (!sameContent(event, data)) throw new HttpError(409, 'Producer event identity conflicts with an existing event');
+  if (count) scheduling.inserted = true;
   if (count && scheduling.versions.length) scheduling.observations.push({ id: event.id, ...data });
   if (scheduling.policyRevisionId) {
     if (count) scheduling.events.push({ eventId: event.id, endpointId, policyRevisionId: scheduling.policyRevisionId,
@@ -62,8 +65,12 @@ const withScheduling = async (identity, operation) => {
     const correlationResult = scheduling.observations.length ? await correlation.enqueue(db, {
       endpointId, ownerId, events: scheduling.observations, versions: scheduling.versions, config: env,
     }) : null;
-    return { response, scheduled: scheduling.events.length, duplicates: scheduling.duplicates, correlationResult };
+    return { response, endpointId, inserted: scheduling.inserted, scheduled: scheduling.events.length,
+      duplicates: scheduling.duplicates, correlationResult };
   });
+  if (committed.inserted) {
+    try { publish('telemetry.changed', committed.endpointId); } catch { logger.warn('Telemetry notification enqueue failed'); }
+  }
   if (committed.scheduled || committed.duplicates) {
     logger.debug('Detection scheduling committed', { scheduled: committed.scheduled, duplicateSchedulingPrevented: committed.duplicates });
   }

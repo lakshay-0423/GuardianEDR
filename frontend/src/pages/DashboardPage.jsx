@@ -72,6 +72,7 @@ const DashboardPage = () => {
     return () => queue.stop();
   }, []);
   const onNotification = useCallback(({ type }) => {
+    if (type === 'case.changed' || type === 'telemetry.changed') return;
     if (type === 'alert.created' || type === 'alert.status_changed' || type === 'detection.changed') refreshFindings.current?.request();
     if (type !== 'detection.changed') reconcile();
   }, [reconcile]);
@@ -151,7 +152,7 @@ const DashboardPage = () => {
                       {endpoints.map((endpoint) => (
                         <tr key={endpoint.id}>
                           <td>
-                            <strong>{endpoint.hostname}</strong>
+                            <strong><a href={`/investigation/endpoints/${endpoint.id}/timeline`}>{endpoint.hostname}</a></strong>
                             <span>{endpoint.ipAddress ?? endpoint.agentId}</span>
                           </td>
                           <td>{endpoint.osName ?? 'Unknown'}</td>

@@ -79,7 +79,7 @@ const correlation = ['Correlation schema and populated upgrade', 'test:correlati
 const correlationScheduling = ['Correlation scheduling and recovery', 'test:correlation-scheduling', [
   'GUARDIAN_CORRELATION_SCHEDULING_TEST_DATABASE_URL',
 ]];
-const investigationCases = ['Investigation case ownership and activity', 'test:investigation-cases', [
+const investigationCases = ['Investigation cases and timelines', 'test:investigation-cases', [
   'GUARDIAN_CASES_TEST_DATABASE_URL', 'GUARDIAN_CASES_UPGRADE_DATABASE_URL',
 ]];
 const telemetryWorkload = async (mode, detectionRun = false, profile) => {

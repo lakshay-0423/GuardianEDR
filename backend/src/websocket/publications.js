@@ -3,7 +3,8 @@ const prisma = require('../config/prisma');
 const logger = require('../config/logger');
 const { getDashboardEndpointFilter } = require('../services/endpointAccess.service');
 
-const eventSchema = z.enum(['endpoint.registered', 'heartbeat.update', 'endpoint.offline', 'alert.created', 'alert.status_changed', 'alert.triage_changed', 'detection.changed']);
+const eventSchema = z.enum(['endpoint.registered', 'heartbeat.update', 'endpoint.offline', 'alert.created',
+  'alert.status_changed', 'alert.triage_changed', 'detection.changed', 'telemetry.changed', 'case.changed']);
 const publication = z.object({ type: eventSchema, id: z.uuid() }).strict();
 const capacity = 256;
 let subscriber;

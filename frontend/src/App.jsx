@@ -7,6 +7,8 @@ import InvestigationPage from './pages/InvestigationPage';
 import DetectionRulesPage from './pages/DetectionRulesPage';
 import EventLogsPage from './pages/EventLogsPage';
 import LoginPage from './pages/LoginPage';
+import TimelinePage from './pages/TimelinePage';
+import CasesPage from './pages/CasesPage';
 
 const eventCategories = new Map([
   ['/events', 'PROCESS'], ['/events/files', 'FILE'], ['/events/network', 'NETWORK'], ['/events/security', 'WINDOWS_SECURITY'],
@@ -14,6 +16,7 @@ const eventCategories = new Map([
 
 const findingPath = /^\/(alerts|detections)(?:\/([0-9a-f-]{36}))?$/i;
 const contextPath = /^\/investigation\/(events|endpoints)\/([0-9a-f-]{36})$/i;
+const timelinePath = /^\/(cases|investigation\/endpoints)\/([0-9a-f-]{36})\/timeline$/i;
 
 const App = () => {
   const { isAuthenticated, isReady, user } = useAuth();
@@ -52,7 +55,8 @@ const App = () => {
       navigate('/login', true);
     }
 
-    if (isAuthenticated && path !== '/' && !findingPath.test(path) && !contextPath.test(path) && path !== '/detection-rules' && !eventCategories.has(path)) {
+    if (isAuthenticated && path !== '/' && !findingPath.test(path) && !contextPath.test(path) && !timelinePath.test(path)
+      && path !== '/cases' && path !== '/detection-rules' && !eventCategories.has(path)) {
       navigate('/', true);
     }
   }, [isAuthenticated, isReady, navigate, path]);
@@ -70,6 +74,9 @@ const App = () => {
   }
   const investigation = path.match(findingPath) ?? path.match(contextPath);
   if (investigation) return <InvestigationPage key={`${user.id}:${path}`} kind={investigation[1]} id={investigation[2]} />;
+  const timeline = path.match(timelinePath);
+  if (timeline) return <TimelinePage key={`${user.id}:${path}`} scope={timeline[1] === 'cases' ? 'case' : 'endpoint'} id={timeline[2]} />;
+  if (path === '/cases') return <CasesPage key={user.id} />;
   if (path === '/detection-rules') return <DetectionRulesPage key={user.id} />;
   return <DashboardPage key={user.id} />;
 };

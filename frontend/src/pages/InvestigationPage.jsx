@@ -119,6 +119,7 @@ const Context = ({ kind, id }) => <Resource resource={kind} id={id}>{(data) => k
       ['Platform', data.endpoint.osName],
     ]} />
     <p>Collector health is unavailable. Connectivity reflects heartbeat activity.</p>
+    <a href={`/investigation/endpoints/${data.endpoint.id}/timeline`}>Open endpoint timeline</a>
   </section>
 }</Resource>;
 

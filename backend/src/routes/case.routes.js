@@ -6,6 +6,7 @@ const validateBody = require('../middleware/validate');
 const { validateParams, validateQuery } = validateBody;
 const asyncHandler = require('../utils/asyncHandler');
 const cases = require('../services/investigationCase.service');
+const timeline = require('../controllers/investigationTimeline.controller');
 
 const uuid = z.uuid().transform((value) => value.toLowerCase());
 const params = z.strictObject({ id: uuid });
@@ -31,6 +32,7 @@ router.post('/', validateBody(create), asyncHandler(async (req, res) => {
 router.get('/:id', validateParams(params), asyncHandler(async (req, res) => {
   res.json({ success: true, data: await cases.getCase(req.auth.userId, req.params.id) });
 }));
+router.get('/:id/timeline', validateParams(params), ...timeline('case'));
 router.get('/:id/findings', validateParams(params), validateQuery(z.strictObject({ limit, page, kind: kind.optional() })),
   asyncHandler(async (req, res) => res.json({
     success: true, data: await cases.listFindings(req.auth.userId, req.params.id, req.validatedQuery),

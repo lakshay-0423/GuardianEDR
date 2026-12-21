@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const { after, before, test } = require('node:test');
 const { randomUUID } = require('node:crypto');
-const { PrismaClient } = require('@prisma/client');
+const { Prisma, PrismaClient } = require('@prisma/client');
 const { openFixtures, previousMigrationSchema, prismaMigrate } = require('./disposableDatabase');
 const { configureFixture, issueAgentFixture, loopbackServer, closeHttp } = require('./httpFixture');
 const { prepareBuiltInRule } = require('../src/validations/detectionRule.validation');
@@ -67,8 +67,13 @@ before(async () => {
     [endpoint, foreignEndpoint, other, orphan].map(({ id }) => legacyAlert(db, id)));
   agent = { token: (await issueAgentFixture(db, endpoint)).agentToken };
 
-  const source = await db.event.create({ data: { ...observation('process', 550), endpointId: endpoint.id } });
-  await db.event.create({ data: { ...observation('security', 551, { ms: 250 }), endpointId: endpoint.id } });
+  const occurrence = Date.now() - 10 * 60 * 1000;
+  const source = await db.event.create({ data: {
+    ...observation('process', 550), occurredAt: new Date(occurrence), endpointId: endpoint.id,
+  } });
+  await db.event.create({ data: {
+    ...observation('security', 551, { ms: 250 }), occurredAt: new Date(occurrence + 250), endpointId: endpoint.id,
+  } });
   const { key, ...versionData } = prepareBuiltInRule(detectionDefinition());
   const rule = await db.detectionRule.create({ data: { key } });
   const version = await db.detectionRuleVersion.create({ data: { ...versionData, ruleId: rule.id } });
@@ -215,4 +220,104 @@ test('a mandatory activity write failure rolls back creation and association upd
     await db.$executeRaw`DROP FUNCTION fixture_case_rejection()`;
   }
   assert.equal((await call(owner, 'POST', casePath, input)).status, 201);
+});
+
+test('timeline case evidence is deduplicated by Event UUID and membership is pinned across pages', async () => {
+  const linkedAlert = await db.alert.create({ data: { endpointId: endpoint.id, sourceEventId: detection.eventId,
+    type: 'fixture', severity: 'LOW', title: 'Linked legacy Alert' } });
+  const current = await create([...allRefs(), ref('ALERT', linkedAlert)]);
+  const path = `${casePath}/${current.id}`;
+  assert.equal((await call(owner, 'PATCH', path + '/status', { ...mutation(0), status: 'IN_PROGRESS' })).status, 200);
+  const initial = await call(owner, 'GET', path + '/timeline');
+  assert.equal(initial.status, 200);
+  assert.equal(initial.cache, 'no-store');
+  const entries = initial.data.entries;
+  assert.deepEqual(new Set(entries.map(({ type }) => type)),
+    new Set(['CASE_ACTIVITY', 'CORRELATION_FINDING', 'ALERT', 'DETECTION', 'EVENT']));
+  const events = entries.filter(({ type }) => type === 'EVENT');
+  assert.equal(events.length, 2);
+  const process = events.find(({ source }) => source.id === detection.eventId);
+  assert.equal(process.lateArrival, true);
+  assert.equal(process.timestampType, 'EVENT_OCCURRENCE');
+  assert.ok(process.provenance.ingestedAt > process.timestamp);
+  assert.equal(process.provenance.observedAt, null);
+  assert.deepEqual(process.related.map(({ type }) => type), ['ALERT', 'CORRELATION_FINDING', 'DETECTION']);
+  assert.ok(events.some(({ category, source }) => category === 'WINDOWS_SECURITY' && source.id !== process.source.id));
+  assert.ok(entries.some(({ type, provenance }) => type === 'ALERT' && provenance.legacy));
+  assert.equal(entries.find(({ type }) => type === 'CORRELATION_FINDING').related.length, 2);
+  const categoryPage = await call(owner, 'GET', path + '/timeline?category=WINDOWS_SECURITY');
+  assert.deepEqual(new Set(categoryPage.data.entries.map(({ type }) => type)), new Set(['EVENT', 'CORRELATION_FINDING']));
+  const activity = (await call(owner, 'GET', path + '/timeline?type=CASE_ACTIVITY')).data.entries;
+  assert.deepEqual(activity.map(({ provenance }) => provenance.revision), [1, 0]);
+
+  const first = (await call(owner, 'GET', path + '/timeline?type=EVENT&limit=1')).data;
+  const links = (await call(owner, 'GET', path + '/findings?kind=CORRELATION_FINDING')).data.entries;
+  assert.equal((await call(owner, 'DELETE', path + '/findings/' + links[0].id, mutation(1))).status, 200);
+  const next = (await call(owner, 'GET', path + '/timeline?type=EVENT&limit=1&cursor=' + first.nextCursor)).data;
+  assert.equal(next.entries[0].source.id, process.source.id);
+  assert.equal(next.entries[0].related.length, 3);
+  assert.equal(next.nextCursor, null);
+  const refreshed = (await call(owner, 'GET', path + '/timeline?type=EVENT')).data;
+  assert.deepEqual(refreshed.entries.map(({ source }) => source.id), [process.source.id]);
+  assert.equal(refreshed.entries[0].related.length, 2);
+});
+
+test('timeline endpoint cursor handles equal timestamps, late inserts, validation and scope', async () => {
+  const path = `/api/endpoints/${other.id}/timeline`;
+  const time = new Date(Date.now() - 60_000);
+  const ids = [randomUUID(), randomUUID(), randomUUID()].sort().reverse();
+  await db.event.createMany({ data: ids.map((id, index) => ({
+    ...observation(['file', 'network', 'process'][index], 600 + index), id, occurredAt: time, endpointId: other.id,
+  })) });
+  const first = (await call(owner, 'GET', path + '?type=EVENT&limit=1')).data;
+  assert.equal(first.entries[0].source.id, ids[0]);
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  await db.event.create({ data: { occurredAt: time, endpointId: other.id, eventType: 'LATE_FIXTURE', payload: {} } });
+  const cursor = '?type=EVENT&cursor=' + first.nextCursor;
+  const rest = (await call(owner, 'GET', path + cursor)).data;
+  assert.deepEqual(rest.entries.map(({ source }) => source.id), ids.slice(1));
+  assert.equal((await call(owner, 'GET', path + '?type=EVENT')).data.entries.length, 4);
+  assert.equal((await call(owner, 'GET', path + '?category=NETWORK')).data.entries.length, 1);
+  assert.equal((await call(owner, 'GET', path + cursor + '&category=FILE')).status, 400);
+  assert.equal((await call(owner, 'GET', path + '?cursor=bad')).status, 400);
+  assert.equal((await call(owner, 'GET', path + '?type=CASE_ACTIVITY')).status, 400);
+  assert.equal((await call(owner, 'GET', path + '?from=2020-01-01T00:00:00Z&to=2020-02-02T00:00:00Z')).status, 400);
+  assert.equal((await call(owner, 'GET', path + '?findingId=' + ids[0])).status, 400);
+  const hidden = await call(owner, 'GET', `/api/endpoints/${randomUUID()}/timeline`);
+  assert.equal(hidden.status, 404);
+  assert.deepEqual(await call(foreign, 'GET', path + cursor), hidden);
+  assert.deepEqual(await call(owner, 'GET', `/api/endpoints/${orphan.id}/timeline`), hidden);
+  const current = await create();
+  assert.deepEqual(await call(foreign, 'GET', `${casePath}/${current.id}/timeline`), hidden);
+  assert.equal((await call(agent, 'GET', path)).status, 401);
+});
+
+test('timeline PostgreSQL plans use the endpoint time and UUID index and bound per-branch output', async (t) => {
+  const { timelineQuery } = require('../src/services/investigationTimeline.service');
+  const sample = await machine(db, owner.id);
+  await db.$executeRaw`INSERT INTO "Event" (id, "endpointId", "eventType", payload, "occurredAt")
+    SELECT gen_random_uuid(), ${sample.id}::uuid, 'TIMELINE_FIXTURE', '{}'::jsonb, now() - i * interval '10 seconds'
+    FROM generate_series(1, 10000) i`;
+  await db.$executeRaw`ANALYZE "Event"`;
+  const now = Date.now();
+  const window = { scope: 'endpoint', id: sample.id, from: new Date(now - 3600000).toISOString(),
+    to: new Date(now).toISOString(), snapshot: new Date(now).toISOString(), type: null, category: null };
+  const query = timelineQuery(sample.id, owner.id, window, 26);
+  const parsePlan = async (statement) => {
+    const [explain] = await db.$queryRaw(Prisma.sql`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${statement}`);
+    const [report] = explain['QUERY PLAN'];
+    const flatten = (node) => [node, ...(node.Plans ?? []).flatMap(flatten)];
+    return [report, flatten(report.Plan)];
+  };
+  const [report, nodes] = await parsePlan(query);
+  const index = nodes.find((node) => node['Index Name'] === 'Event_endpointId_occurredAt_id_idx');
+  assert.ok(index);
+  assert.ok(index['Actual Rows'] <= 26);
+  assert.ok(report.Plan['Actual Rows'] <= 26);
+  t.diagnostic(`Endpoint timeline after 10000 Events: ${index['Node Type']} on ${index['Index Name']}, ${index['Actual Rows']} rows, ${report['Execution Time']} ms.`);
+  const current = await create(allRefs());
+  const [casePlan, caseNodes] = await parsePlan(timelineQuery(endpoint.id, owner.id,
+    { ...window, scope: 'case', id: current.id, revision: current.revision }, 26));
+  assert.ok(casePlan.Plan['Actual Rows'] <= 26);
+  t.diagnostic(`Case timeline with three linked findings: ${casePlan.Plan['Actual Rows']} rows, ${casePlan['Execution Time']} ms, ${new Set(caseNodes.map((node) => node['Node Type'])).size} plan node types.`);
 });

@@ -160,6 +160,7 @@ model Alert {
   detection     Detection?    @relation(fields: [detectionId, endpointId, sourceEventId], references: [id, endpointId, eventId], onDelete: Restrict, onUpdate: Restrict)
 
   @@index([endpointId, status, detectedAt])
+  @@index([endpointId, createdAt, id])
   @@index([status, severity, detectedAt])
   @@index([sourceEventId])
   @@unique([endpointId, id])
@@ -251,6 +252,7 @@ model Event {
   @@unique([endpointId, id])
   @@index([endpointId, category, eventType, occurredAt, id], map: "Event_correlation_candidates_idx")
   @@index([endpointId, occurredAt])
+  @@index([endpointId, occurredAt, id])
   @@index([eventType, occurredAt])
   @@unique([endpointId, producerEventId])
 }
@@ -616,6 +618,7 @@ model CaseActivity {
 
   @@unique([caseId, requestId])
   @@unique([caseId, revision])
+  @@index([caseId, occurredAt, id])
 }
 
 model RefreshToken {
