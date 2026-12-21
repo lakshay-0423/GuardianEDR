@@ -21,6 +21,7 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
   assert.ok((await stat(exe)).isFile());
   const [url] = await openFixtures(['GUARDIAN_CONNECTIVITY_TEST_DATABASE_URL']);
   const detectionFixture = process.env.GUARDIAN_DETECTION_NATIVE_FIXTURE === '1';
+  const correlationFixture = process.env.GUARDIAN_CORRELATION_NATIVE_FIXTURE === '1';
   const acceptance = process.env.GUARDIAN_PHASE6_ACCEPTANCE === '1';
   if (acceptance) assert.ok(detectionFixture && process.env.GUARDIAN_SECURITY_FIXTURE === '1' && process.env.GUARDIAN_NETWORK_FIXTURE === '1');
   prismaMigrate('deploy', url);
@@ -493,6 +494,18 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
       if (securityFixture) {
         const record = await wait('actual Security 4688 persisted', () => find('SECURITY_EVENT_OBSERVED'));
         checkSecurity(record, child.pid);
+        if (correlationFixture) {
+          const { registerCrossFamilyRule } = require('../src/services/crossFamilyCorrelationRules');
+          const { evaluateOwnedCorrelation } = require('../src/services/correlationCandidates.service');
+          const version = await registerCrossFamilyRule(prisma, 'process-security-start');
+          const assessment = await evaluateOwnedCorrelation(prisma, {
+            ownerId: endpoint.ownerId, endpointId: endpoint.id, anchorEventId: startEvent.id, ruleVersionId: version.id,
+          });
+          assert.ok(['MATCH', 'INDETERMINATE'].includes(assessment.outcome));
+          if (assessment.outcome === 'MATCH') assert.equal(assessment.evidence[0].eventId, record.id);
+          t.diagnostic(JSON.stringify({ nativeCorrelation: 'process-security-start', outcome: assessment.outcome,
+            eventVersion: record.payload.eventVersion, processSource: startEvent.source }));
+        }
         if (detectionFixture) {
           const outcome = assessObservationPair(startEvent, record);
           assert.ok(['POSSIBLY_SAME_PROCESS_INSTANCE', 'UNRESOLVED_IDENTITY'].includes(outcome.relationship));
@@ -1023,6 +1036,54 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
           detections: findings.length, alerts: findings.length, ownerHints: hints(owner), foreignHints: hints(foreign) }));
       } else assert.equal(await prisma.alert.count(), 0);
       t.diagnostic('Native loopback rule verification covered IPv4 and IPv6 listeners, held TCP remote match, and UDP nonmatch.');
+    }
+    if (correlationFixture) {
+      const dll = path.resolve(__dirname, '../../agent.tests/bin/Debug/net8.0-windows/Guardian.Agent.EnrollmentTests.dll');
+      const observations = JSON.parse(execFileSync('dotnet', [dll, '--emit-native-correlation', process.execPath], {
+        encoding: 'utf8', timeout: 45000, windowsHide: true,
+      }));
+      const [started, tcp, udp] = observations;
+      assert.equal(observations.length, 3);
+      assert.equal(started.eventType, 'PROCESS_STARTED');
+      assert.equal(tcp.payload.observationKind, 'TCP_CONNECTION');
+      assert.equal(tcp.payload.state, 'Established');
+      assert.equal(tcp.payload.direction, null);
+      assert.equal(udp.payload.observationKind, 'UDP_ENDPOINT');
+      assert.equal(udp.payload.remoteAddress, null);
+      assert.equal(udp.payload.remotePort, null);
+      assert.ok([tcp, udp].every((sample) => sample.payload.processId === started.payload.processId && sample.payload.processName));
+      const response = await wait('native correlation observations ingested', async () => {
+        const reply = await fetch(base + '/api/agent/events/batch', {
+          method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + latestAgentBearer },
+          body: JSON.stringify({ events: observations }), signal: AbortSignal.timeout(5000),
+        });
+        const body = await reply.json();
+        if (reply.status === 401) return undefined;
+        assert.equal(reply.status, 200);
+        return body.data.results;
+      }, 40000);
+      assert.deepEqual(response.map(({ status }) => status), ['accepted', 'accepted', 'accepted']);
+      const stored = await prisma.event.findMany({ where: {
+        endpointId: endpoint.id, producerEventId: { in: observations.map(({ eventId }) => eventId) },
+      } });
+      assert.equal(new Set(stored.map(({ id }) => id)).size, 3);
+      const source = stored.find(({ producerEventId }) => producerEventId === started.eventId);
+      const { registerCrossFamilyRule } = require('../src/services/crossFamilyCorrelationRules');
+      const { evaluateOwnedCorrelation } = require('../src/services/correlationCandidates.service');
+      const version = await registerCrossFamilyRule(prisma, 'process-network-sample');
+      const input = { ownerId: endpoint.ownerId, endpointId: endpoint.id, anchorEventId: source.id, ruleVersionId: version.id };
+      const evaluation = await evaluateOwnedCorrelation(prisma, input);
+      assert.equal(evaluation.outcome, 'MATCH');
+      assert.equal(evaluation.matches, 2);
+      const matches = evaluation.evidence.filter(({ outcome }) => outcome === 'MATCH');
+      assert.ok(matches.every(({ code }) => code === 'SAMPLED_NETWORK_OWNER_CANDIDATE'));
+      assert.deepEqual(matches.map(({ eventId }) => eventId).sort(), stored.filter(({ category }) => category === 'NETWORK')
+        .map(({ id }) => id).sort());
+      assert.equal((await evaluateOwnedCorrelation(prisma, { ...input, ownerId: foreign.id })).code, 'ANCHOR_UNAVAILABLE');
+      assert.equal(await prisma.correlationJob.count(), 0);
+      t.diagnostic(JSON.stringify({ nativeCorrelation: 'process-network-sample', processSource: started.source,
+        matched: evaluation.matches, samples: [tcp.payload.observationKind, udp.payload.observationKind],
+        deltaMs: matches.map(({ deltaMs }) => deltaMs), confidence: version.confidence }));
     }
   }
   await owner.page.getByRole('button', { name: 'Sign out' }).click();

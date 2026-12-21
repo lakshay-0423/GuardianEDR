@@ -337,6 +337,7 @@ model CorrelationRuleVersion {
   severityRationale String @db.VarChar(500)
   confidenceRationale String @db.VarChar(500)
   limitations String @db.VarChar(1000)
+  investigationGuidance String? @db.VarChar(1000)
   createdAt DateTime @default(now()) @db.Timestamptz(3)
   rule CorrelationRule @relation(fields: [ruleId], references: [id], onDelete: Restrict)
   jobs CorrelationJob[]

@@ -55,7 +55,8 @@ const evaluateCorrelation = ({ persistedRule, anchor, candidates, context, candi
     return response(EVALUATION_ERROR, 'INVALID_ANCHOR_IDENTITY');
   }
   const details = { rule: { id: rule.id, key: rule.key, version: rule.version, relationship: rule.relationship,
-    severity: rule.severity, confidence: rule.confidence, limitations: rule.limitations }, endpointId: anchor.endpointId };
+    severity: rule.severity, confidence: rule.confidence, limitations: rule.limitations,
+    investigationGuidance: rule.investigationGuidance }, endpointId: anchor.endpointId };
   const preparedAnchor = prepareObservation(anchor);
   if (!preparedAnchor) return response(EVALUATION_ERROR, 'INVALID_ANCHOR_OBSERVATION', details);
   if (!Array.isArray(candidates) || !Array.isArray(context)) return response(EVALUATION_ERROR, 'INVALID_CANDIDATE_SET', details);

@@ -115,6 +115,7 @@ const modes = {
   detection: async () => { buildBackend(); await integration([detection]); },
   'correlation:schema': async () => { buildBackend(); await integration([correlation]); },
   'correlation:scheduling': async () => { buildBackend(); await integration([correlationScheduling]); },
+  'correlation:rules': () => node('Cross-family correlation rule tests', ['--test', 'backend/test/crossFamilyCorrelationRules.unit.test.js']),
   'correlation:evaluator': async () => {
     buildBackend();
     node('Correlation evaluator unit tests', ['--test', 'backend/test/correlationEvaluator.unit.test.js']);
@@ -162,6 +163,14 @@ const modes = {
     buildBackend(); buildFrontend(); buildAgent();
     process.env.GUARDIAN_NETWORK_FIXTURE = '1';
     process.env.GUARDIAN_DETECTION_NATIVE_FIXTURE = '1';
+    await integration([collectors]);
+  },
+  'correlation:native': async () => {
+    if (!windows) throw new Error('Native correlation verification requires Windows');
+    buildBackend(); buildFrontend(); buildAgent();
+    process.env.GUARDIAN_NETWORK_FIXTURE = '1';
+    process.env.GUARDIAN_DETECTION_NATIVE_FIXTURE = '1';
+    process.env.GUARDIAN_CORRELATION_NATIVE_FIXTURE = '1';
     await integration([collectors]);
   },
   'security:ingestion': async () => {

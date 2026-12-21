@@ -12,7 +12,8 @@ const { tmpdir } = require('node:os');
 const { PrismaClient } = require('@prisma/client');
 const { openFixtures, prismaMigrate } = require('./disposableDatabase');
 const { configureFixture, issueAgentFixture, loopbackServer, closeHttp } = require('./httpFixture');
-const { prepareCorrelationRule } = require('../src/services/correlationRule.service');
+const { prepareCorrelationRule, registerCorrelationRule } = require('../src/services/correlationRule.service');
+const { buildCrossFamilyRule, registerCrossFamilyRule } = require('../src/services/crossFamilyCorrelationRules');
 const { prepareBuiltInRule } = require('../src/validations/detectionRule.validation');
 const { definition } = require('./correlationEvaluator.fixture');
 const fixtures = require('./fixtures/telemetry-v1.json');
@@ -94,10 +95,8 @@ before(async () => {
   db = new PrismaClient({ datasourceUrl: url });
   const owned = await owner();
   const other = await owner();
-  const { key, row } = prepareCorrelationRule(definition);
-  const rule = await db.correlationRule.create({ data: { key } });
-  version = await db.correlationRuleVersion.create({ data: { ...row, ruleId: rule.id } });
-  newer = await db.correlationRuleVersion.create({ data: { ...row, ruleId: rule.id, version: 2, windowMs: 25 } });
+  version = await registerCrossFamilyRule(db, 'process-security-start');
+  newer = await registerCorrelationRule(db, { ...buildCrossFamilyRule('process-security-start'), version: 2, windowMs: 25 });
   configureFixture(url, {
     CORRELATION_SCHEDULING_ENABLED: 'true', CORRELATION_OWNER_VERSIONS: owned.id + ':' + version.id,
     CORRELATION_OWNER_PENDING_LIMIT: '100', CORRELATION_SETTLE_MS: '0', DETECTION_SCHEDULING_ENABLED: 'true',
@@ -165,6 +164,22 @@ test('Event, Detection job, and correlation job enqueue commit together and repl
   assert.equal((await post(sample.anchor)).status, 200);
   assert.equal(await queue.complete(db, leased, plan), 'STALE');
   assert.deepEqual(await db.correlationFinding.findMany({ where: { jobId: leased.id } }), [finding]);
+});
+
+test('trusted registration is idempotent and leaves the unassigned network rule inactive', async () => {
+  const registrations = await Promise.all(Array.from({ length: 3 }, () => registerCrossFamilyRule(db, 'process-network-sample')));
+  const [network] = registrations;
+  assert.ok(registrations.every(({ id }) => id === network.id));
+  await assert.rejects(registerCorrelationRule(db, {
+    ...buildCrossFamilyRule('process-network-sample'), investigationGuidance: 'Different guidance for an existing version.',
+  }), /different content/);
+  await assert.rejects(db.correlationRuleVersion.update({
+    where: { id: network.id }, data: { investigationGuidance: 'Attempted historical edit.' },
+  }), /immutable/);
+  const sample = pair().anchor;
+  assert.equal((await post(sample, secondary)).status, 201);
+  assert.equal(await readJob(sample, secondary), null);
+  assert.equal(await db.correlationJob.count({ where: { ruleVersionId: network.id } }), 0);
 });
 
 test('controlled worker crashes after claim, evaluation and commit preserve recoverability and identity', async () => {

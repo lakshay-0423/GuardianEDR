@@ -52,6 +52,11 @@ if (args is ["--emit-telemetry-contracts"])
     TelemetryContractCorpus.Emit();
     return 0;
 }
+if (args is ["--emit-native-correlation", var nodePath])
+{
+    await NativeCorrelationChecks.EmitAsync(nodePath);
+    return 0;
+}
 if (args is ["--telemetry-workload"])
 {
     await TelemetryWorkload.RunAsync();
