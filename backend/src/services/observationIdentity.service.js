@@ -22,15 +22,13 @@ const observation = (event) => {
     stop: eventType === 'PROCESS_TERMINATED' };
 };
 
-const assessObservationPair = (left, right, context = []) => {
+const assessPreparedObservationPair = (left, right, a, b, context) => {
   const eventRefs = [left, right].filter(Boolean).map(reference)
     .sort((a, b) => String(a.id) < String(b.id) ? -1 : Number(String(a.id) !== String(b.id)));
   const missing = ['verifiedProcessStartTime', 'bootOrSessionIdentity'];
   const supporting = [];
   const result = (explanationCode, conflicting = [], relationship = 'UNRESOLVED_IDENTITY', strength = 'INSUFFICIENT') =>
     ({ relationship, strength, explanationCode, supporting, conflicting, missing, events: eventRefs });
-  const a = observation(left);
-  const b = observation(right);
   if (!a || !b) return result('UNSUPPORTED_OR_INVALID_OBSERVATION');
   if (a.id === b.id) return result('SAME_EVENT_REFERENCE');
   if (a.endpointId !== b.endpointId) return result('DIFFERENT_ENDPOINTS', ['endpointId']);
@@ -47,7 +45,7 @@ const assessObservationPair = (left, right, context = []) => {
   const matchingNames = Boolean(a.name && a.name === b.name);
   if (matchingNames) supporting.push('executableBasename');
   if (!Array.isArray(context) || context.length > limits.contextRows) return result('CANDIDATE_LIMIT_EXCEEDED');
-  const candidates = context.map(observation).filter((row) => row && row.endpointId === a.endpointId && row.id !== a.id && row.id !== b.id);
+  const candidates = context.filter((row) => row && row.endpointId === a.endpointId && row.id !== a.id && row.id !== b.id);
 
   if (!a.pid || !b.pid) return result('PROCESS_ID_UNAVAILABLE', [],
     matchingNames && nearby ? 'SHARED_EXECUTABLE_NAME' : 'UNRESOLVED_IDENTITY');
@@ -100,4 +98,9 @@ const assessObservationPair = (left, right, context = []) => {
   return result(code, [], 'POSSIBLY_SAME_PROCESS_INSTANCE', 'LIMITED');
 };
 
-module.exports = { assessObservationPair, limits };
+const assessObservationPair = (left, right, context = []) => assessPreparedObservationPair(
+  left, right, observation(left), observation(right),
+  Array.isArray(context) && context.length <= limits.contextRows ? context.map(observation) : null,
+);
+
+module.exports = { assessObservationPair, assessPreparedObservationPair, prepareObservation: observation, limits };

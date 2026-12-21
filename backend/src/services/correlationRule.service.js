@@ -39,4 +39,13 @@ const canonicalEvidence = (left, right) => {
   return { firstEventId: ids[0], secondEventId: ids[1] };
 };
 
-module.exports = { prepareCorrelationRule, canonicalEvidence };
+const validatePersistedRule = ({ id, ruleId, createdAt, rule, anchorCategory, anchorType,
+  candidateCategory, candidateType, ...data }) => {
+  const { key, row } = prepareCorrelationRule({
+    ...data, key: rule?.key, anchor: { category: anchorCategory, eventType: anchorType },
+    candidate: { category: candidateCategory, eventType: candidateType },
+  });
+  return { ...row, id: z.uuid().parse(id), key };
+};
+
+module.exports = { prepareCorrelationRule, canonicalEvidence, validatePersistedRule };

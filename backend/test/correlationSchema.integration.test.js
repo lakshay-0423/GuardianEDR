@@ -6,6 +6,8 @@ const { openFixtures, previousMigrationSchema, prismaMigrate } = require('./disp
 const { prepareBuiltInRule } = require('../src/validations/detectionRule.validation');
 const detectionDefinition = require('./detectionRule.fixture');
 const { prepareCorrelationRule, canonicalEvidence } = require('../src/services/correlationRule.service');
+const { evaluateOwnedCorrelation } = require('../src/services/correlationCandidates.service');
+const { observation, definition: evaluationDefinition } = require('./correlationEvaluator.fixture');
 
 let db, upgrade, upgradeUrl, owned, sameOwner, foreign, orphan, anchor, candidate, version;
 const migration = '20261221110000_correlation_foundation';
@@ -200,4 +202,59 @@ test('bounded Event and ready-job queries use their indexes on representative di
     assert.equal(details.Plan['Actual Rows'], count);
     t.diagnostic(`${expected}: ${details.Plan['Actual Rows']} rows, ${details['Execution Time']} ms execution`);
   }
+});
+
+test('candidate reads isolate owner and endpoint, use occurrence time, and observe only committed arrivals', async () => {
+  const machine = await endpoint(db, owned.ownerId);
+  const write = (kind, number, target, options) => db.event.create({
+    data: { ...observation(kind, number, options), endpointId: target.id },
+  });
+  const { key, row } = prepareCorrelationRule({ ...evaluationDefinition, key: 'builtin.query-fixture', maxCandidates: 2 });
+  const registered = await db.correlationRule.create({ data: { key } });
+  const configured = await db.correlationRuleVersion.create({ data: { ...row, ruleId: registered.id } });
+  const baseline = await write('process', 30, machine);
+  const input = { ownerId: machine.ownerId, endpointId: machine.id, anchorEventId: baseline.id, ruleVersionId: configured.id };
+  await write('security', 31, sameOwner);
+  await write('security', 32, foreign);
+  await write('security', 33, machine, { ms: 2001, payload: { processId: 77 } });
+  const inapplicable = await evaluateOwnedCorrelation(db, { ...input, ownerId: foreign.ownerId });
+  assert.equal(inapplicable.code, 'ANCHOR_UNAVAILABLE');
+  assert.deepEqual(inapplicable, await evaluateOwnedCorrelation(db, { ...input, endpointId: sameOwner.id }));
+  assert.deepEqual(inapplicable, await evaluateOwnedCorrelation(db, { ...input, anchorEventId: randomUUID() }));
+  assert.equal((await evaluateOwnedCorrelation(db, input)).code, 'NO_ELIGIBLE_CANDIDATES');
+  const late = await write('security', 34, machine, { ms: -2000 });
+  const matched = await evaluateOwnedCorrelation(db, input);
+  assert.equal(matched.outcome, 'MATCH');
+  assert.equal(matched.examined, 1);
+  assert.equal(matched.evidence[0].eventId, late.id);
+  assert.equal(matched.evidence[0].deltaMs, -2000);
+  assert.deepEqual(matched, await evaluateOwnedCorrelation(db, input));
+  await write('process', 35, machine, { ms: -1000, eventType: 'PROCESS_TERMINATED' });
+  assert.equal((await evaluateOwnedCorrelation(db, input)).evidence[0].code, 'INTERVENING_TERMINATION');
+  await write('security', 36, machine, { ms: 2000, payload: { processId: 78 } });
+  assert.equal((await evaluateOwnedCorrelation(db, input)).examined, 2);
+  await write('security', 37, machine, { ms: 0, payload: { processId: 79 } });
+  const limited = await evaluateOwnedCorrelation(db, input);
+  assert.equal(limited.code, 'CANDIDATE_LIMIT_EXCEEDED');
+  assert.equal(limited.incomplete, true);
+  assert.equal(limited.examined, 0);
+  assert.deepEqual(limited.evidence, []);
+});
+
+test('a saturated PostgreSQL lifetime slice prevents conclusions even with few matching candidates', async () => {
+  const machine = await endpoint(db, owned.ownerId);
+  const { key, row } = prepareCorrelationRule({ ...evaluationDefinition, key: 'builtin.context-fixture' });
+  const registered = await db.correlationRule.create({ data: { key } });
+  const configured = await db.correlationRuleVersion.create({ data: { ...row, ruleId: registered.id } });
+  const baseline = await db.event.create({ data: { ...observation('process', 40), endpointId: machine.id } });
+  await db.event.create({ data: { ...observation('security', 41), endpointId: machine.id } });
+  await db.event.createMany({ data: Array.from({ length: 64 }, (_, index) => ({
+    ...observation('process', 300 + index, { ms: index, payload: { processId: 500 + index } }), endpointId: machine.id,
+  })) });
+  const result = await evaluateOwnedCorrelation(db, {
+    ownerId: machine.ownerId, endpointId: machine.id, anchorEventId: baseline.id, ruleVersionId: configured.id,
+  });
+  assert.equal(result.outcome, 'INDETERMINATE');
+  assert.equal(result.code, 'CONTEXT_LIMIT_EXCEEDED');
+  assert.equal(result.matches, 0);
 });

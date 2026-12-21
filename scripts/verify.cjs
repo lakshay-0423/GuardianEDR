@@ -111,6 +111,11 @@ const modes = {
   migrations: async () => { buildBackend(); await integration([enrollment, socket, detection]); },
   detection: async () => { buildBackend(); await integration([detection]); },
   'correlation:schema': async () => { buildBackend(); await integration([correlation]); },
+  'correlation:evaluator': async () => {
+    buildBackend();
+    node('Correlation evaluator unit tests', ['--test', 'backend/test/correlationEvaluator.unit.test.js']);
+    await integration([correlation]);
+  },
   'detection:quality': () => node('Labeled detection quality', ['--test', 'backend/test/detectionQuality.unit.test.js']),
   'detection:scheduling': async () => { buildBackend(); await integration([detectionScheduling]); },
   browser: async () => { buildBackend(); buildFrontend(); await integration([browser]); },
