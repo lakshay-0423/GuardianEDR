@@ -79,6 +79,9 @@ const correlation = ['Correlation schema and populated upgrade', 'test:correlati
 const correlationScheduling = ['Correlation scheduling and recovery', 'test:correlation-scheduling', [
   'GUARDIAN_CORRELATION_SCHEDULING_TEST_DATABASE_URL',
 ]];
+const investigationCases = ['Investigation case ownership and activity', 'test:investigation-cases', [
+  'GUARDIAN_CASES_TEST_DATABASE_URL', 'GUARDIAN_CASES_UPGRADE_DATABASE_URL',
+]];
 const telemetryWorkload = async (mode, detectionRun = false, profile) => {
   if (!windows) throw new Error('Telemetry workload verification requires Windows DPAPI');
   if (mode === 'performance') buildFrontend();
@@ -115,6 +118,7 @@ const modes = {
   detection: async () => { buildBackend(); await integration([detection]); },
   'correlation:schema': async () => { buildBackend(); await integration([correlation]); },
   'correlation:scheduling': async () => { buildBackend(); await integration([correlationScheduling]); },
+  'investigation:cases': async () => { buildBackend(); await integration([investigationCases]); },
   'correlation:reconciliation': async () => {
     buildBackend();
     await integration([[correlationScheduling[0], 'test:correlation-reconciliation', correlationScheduling[2]]]);
@@ -184,7 +188,7 @@ const modes = {
     process.env.GUARDIAN_SECURITY_FIXTURE = '1';
     await integration([collectors]);
   },
-  server: async () => { buildBackend(); unit(); await integration([enrollment, rest, socket, detection, detectionScheduling, correlation, correlationScheduling]); },
+  server: async () => { buildBackend(); unit(); await integration([enrollment, rest, socket, detection, detectionScheduling, correlation, correlationScheduling, investigationCases]); },
   'phase6:native': async () => {
     if (!windows || process.env.GUARDIAN_SECURITY_FIXTURE !== '1') {
       throw new Error('Phase 6 native acceptance requires the explicitly authorized Windows Security fixture');
@@ -204,7 +208,7 @@ const modes = {
   all: async () => {
     if (!windows) throw new Error('The general regression suite requires Windows. Use server, frontend and browser separately on Linux.');
     buildBackend(); unit(); frontendTests(); buildFrontend(); agent();
-    await integration([enrollment, rest, socket, detection, detectionScheduling, correlation, correlationScheduling, browser]);
+    await integration([enrollment, rest, socket, detection, detectionScheduling, correlation, correlationScheduling, investigationCases, browser]);
   },
 };
 

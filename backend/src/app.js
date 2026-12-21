@@ -12,6 +12,7 @@ const endpointRoutes = require('./routes/endpoint.routes');
 const eventRoutes = require('./routes/event.routes');
 const investigationRoutes = require('./routes/investigation.routes');
 const alertRoutes = require('./routes/alert.routes');
+const caseRoutes = require('./routes/case.routes');
 const detectionRoutes = require('./routes/detection.routes');
 const enrollmentRoutes = require('./routes/enrollment.routes');
 const userRoutes = require('./routes/user.routes');
@@ -25,7 +26,7 @@ app.disable('x-powered-by');
 app.use(helmet());
 app.use(cors({ origin: env.CORS_ORIGIN }));
 app.use(['/api/enrollment-tokens', '/api/agent'], secureEnrollmentRequest);
-app.use(['/api/auth', '/api/dashboard', '/api/endpoints', '/api/events', '/api/alerts', '/api/detections', '/api/detection', '/api/users', '/api/websocket'], (req, res, next) => {
+app.use(['/api/auth', '/api/dashboard', '/api/endpoints', '/api/events', '/api/alerts', '/api/cases', '/api/detections', '/api/detection', '/api/users', '/api/websocket'], (req, res, next) => {
   req.dashboardRequest = true;
   res.set('Cache-Control', 'no-store');
   next();
@@ -49,6 +50,7 @@ app.use('/api/dashboard', dashboardRoutes);
 app.use('/api/endpoints', endpointRoutes);
 app.use('/api/events', eventRoutes);
 app.use('/api/alerts', alertRoutes);
+app.use('/api/cases', caseRoutes);
 app.use('/api/detections', investigationRoutes);
 app.use('/api/detection', detectionRoutes);
 app.use('/api/enrollment-tokens', enrollmentRoutes);

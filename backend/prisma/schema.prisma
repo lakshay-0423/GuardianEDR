@@ -56,6 +56,8 @@ model User {
   performedAlertTransitions AlertStatusTransition[] @relation("AlertTransitionActor")
   ownedAlertNotes AlertNote[] @relation("AlertNoteOwner")
   authoredAlertNotes AlertNote[] @relation("AlertNoteAuthor")
+  ownedCases InvestigationCase[] @relation("InvestigationCaseOwner")
+  createdCases InvestigationCase[] @relation("InvestigationCaseCreator")
 
   @@index([createdAt])
 }
@@ -91,6 +93,7 @@ model Endpoint {
   enrollmentTokens EnrollmentToken[]
 
   correlationJobs CorrelationJob[]
+  investigationCases InvestigationCase[]
   @@unique([id, ownerId])
   @@unique([ownerId, hostname])
   @@index([status, lastSeenAt])
@@ -147,6 +150,7 @@ model Alert {
   statusChangedAt DateTime?    @db.Timestamptz(3)
   statusTransitions AlertStatusTransition[]
   notes AlertNote[]
+  caseFindings CaseFinding[]
   detectedAt    DateTime      @default(now()) @db.Timestamptz(3)
   resolvedAt    DateTime?     @db.Timestamptz(3)
   createdAt     DateTime      @default(now()) @db.Timestamptz(3)
@@ -158,6 +162,7 @@ model Alert {
   @@index([endpointId, status, detectedAt])
   @@index([status, severity, detectedAt])
   @@index([sourceEventId])
+  @@unique([endpointId, id])
 }
 
 enum AlertActivityType {
@@ -381,12 +386,14 @@ model CorrelationFinding {
   secondEventId String @db.Uuid
   relationship CorrelationRelationship
   evidence Json? @db.Json
+  caseFindings CaseFinding[]
   evaluatedAt DateTime @default(now()) @db.Timestamptz(3)
   job CorrelationJob @relation(fields: [jobId, endpointId, ownerId, ruleVersionId], references: [id, endpointId, ownerId, ruleVersionId], onDelete: Restrict, onUpdate: Restrict)
   first Event @relation("CorrelationFirst", fields: [endpointId, firstEventId], references: [endpointId, id], onDelete: Restrict, onUpdate: Restrict)
   second Event @relation("CorrelationSecond", fields: [endpointId, secondEventId], references: [endpointId, id], onDelete: Restrict, onUpdate: Restrict)
   @@unique([endpointId, ruleVersionId, firstEventId, secondEventId, relationship], map: "CorrelationFinding_identity_key")
   @@index([ownerId, evaluatedAt, id])
+  @@unique([endpointId, id])
 }
 
 model DetectionRule {
@@ -519,11 +526,96 @@ model Detection {
   job              DetectionJob @relation(fields: [endpointId, eventId, policyRevisionId], references: [endpointId, eventId, policyRevisionId], onDelete: Restrict, onUpdate: Restrict)
   policyRule       DetectionPolicyRule @relation(fields: [policyRevisionId, ruleVersionId], references: [policyRevisionId, ruleVersionId], onDelete: Restrict, onUpdate: Restrict)
   alerts           Alert[]
+  caseFindings     CaseFinding[]
 
   @@unique([id, endpointId, eventId])
+  @@unique([endpointId, id])
   @@unique([eventId, ruleVersionId, policyRevisionId])
   @@index([endpointId, evaluatedAt, id])
   @@index([policyRevisionId, ruleVersionId])
+}
+
+enum InvestigationCaseStatus {
+  OPEN
+  IN_PROGRESS
+  CLOSED
+}
+
+enum CaseFindingKind {
+  ALERT
+  DETECTION
+  CORRELATION_FINDING
+}
+
+enum CaseActivityType {
+  CREATED
+  STATUS_CHANGED
+  FINDING_LINKED
+  FINDING_UNLINKED
+}
+
+model InvestigationCase {
+  id          String                  @id @default(uuid()) @db.Uuid
+  ownerId     String                  @db.Uuid
+  creatorId   String                  @db.Uuid
+  endpointId  String                  @db.Uuid
+  requestId   String                  @db.Uuid
+  title       String                  @db.VarChar(160)
+  description String?                 @db.VarChar(2000)
+  status      InvestigationCaseStatus @default(OPEN)
+  revision    Int                     @default(0)
+  createdAt   DateTime                @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime                @updatedAt @db.Timestamptz(3)
+  owner       User                    @relation("InvestigationCaseOwner", fields: [ownerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  creator     User                    @relation("InvestigationCaseCreator", fields: [creatorId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  endpoint    Endpoint                @relation(fields: [endpointId, ownerId], references: [id, ownerId], onDelete: Restrict, onUpdate: Restrict)
+  findings    CaseFinding[]
+  activity    CaseActivity[]
+
+  @@unique([ownerId, requestId])
+  @@unique([id, ownerId])
+  @@unique([id, endpointId])
+  @@index([ownerId, createdAt, id])
+}
+
+model CaseFinding {
+  id             String          @id @default(uuid()) @db.Uuid
+  caseId         String          @db.Uuid
+  endpointId     String          @db.Uuid
+  kind           CaseFindingKind
+  alertId        String?         @db.Uuid
+  detectionId    String?         @db.Uuid
+  correlationId  String?         @db.Uuid
+  linkedRevision Int
+  linkedAt       DateTime        @default(now()) @db.Timestamptz(3)
+  unlinkedRevision Int?
+  unlinkedAt     DateTime?       @db.Timestamptz(3)
+  investigation  InvestigationCase @relation(fields: [caseId, endpointId], references: [id, endpointId], onDelete: Restrict, onUpdate: Restrict)
+  alert          Alert?          @relation(fields: [endpointId, alertId], references: [endpointId, id], onDelete: Restrict, onUpdate: Restrict)
+  detection      Detection?      @relation(fields: [endpointId, detectionId], references: [endpointId, id], onDelete: Restrict, onUpdate: Restrict)
+  correlation    CorrelationFinding? @relation(fields: [endpointId, correlationId], references: [endpointId, id], onDelete: Restrict, onUpdate: Restrict)
+  activity       CaseActivity[]
+
+  @@unique([caseId, id])
+  @@index([caseId, linkedRevision])
+}
+
+model CaseActivity {
+  id           String                   @id @default(uuid()) @db.Uuid
+  caseId       String                   @db.Uuid
+  actorId      String                   @db.Uuid
+  requestId    String                   @db.Uuid
+  revision     Int
+  type         CaseActivityType
+  previousStatus InvestigationCaseStatus?
+  status       InvestigationCaseStatus?
+  associationId String?                 @db.Uuid
+  occurredAt   DateTime                 @default(now()) @db.Timestamptz(3)
+  investigation InvestigationCase      @relation(fields: [caseId, actorId], references: [id, ownerId], onDelete: Restrict, onUpdate: Restrict)
+  association  CaseFinding?             @relation(fields: [caseId, associationId], references: [caseId, id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@unique([caseId, requestId])
+  @@unique([caseId, revision])
 }
 
 model RefreshToken {
