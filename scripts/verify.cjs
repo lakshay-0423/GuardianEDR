@@ -130,6 +130,11 @@ const modes = {
   'correlation:schema': async () => { buildBackend(); await integration([correlation]); },
   'correlation:scheduling': async () => { buildBackend(); await integration([correlationScheduling]); },
   'investigation:cases': async () => { buildBackend(); await integration([investigationCases]); },
+  'response:schema': async () => {
+    process.env.GUARDIAN_RESPONSE_SCHEMA_TEST = '1';
+    buildBackend();
+    await integration([investigationCases]);
+  },
   'correlation:reconciliation': async () => {
     buildBackend();
     await integration([[correlationScheduling[0], 'test:correlation-reconciliation', correlationScheduling[2]]]);

@@ -63,6 +63,7 @@ model User {
 }
 
 model Endpoint {
+  responseRequests ResponseRequest[]
   id           String         @id @default(uuid()) @db.Uuid
   ownerId      String?        @db.Uuid
   agentId      String         @unique @db.VarChar(255)
@@ -684,4 +685,94 @@ model EnrollmentToken {
   @@index([ownerId, createdAt, id])
   @@index([expiresAt])
   @@index([endpointId])
+}
+
+enum ResponseState {
+  CREATED
+  AWAITING_AUTHORIZATION
+  AUTHORIZED
+  AVAILABLE
+  ACKNOWLEDGED
+  STARTED
+  UNKNOWN
+  SUCCEEDED
+  FAILED
+  REJECTED
+  EXPIRED
+  CANCELED
+}
+
+enum ResponseAction {
+  DIAGNOSTICS
+}
+
+model ResponseRequest {
+  id String @id @default(uuid()) @db.Uuid
+  ownerId String @db.Uuid
+  actorId String @db.Uuid
+  endpointId String @db.Uuid
+  requestId String @db.Uuid
+  action ResponseAction
+  schemaVersion Int
+  parameters Json
+  fingerprint String @db.VarChar(64)
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  expiresAt DateTime @db.Timestamptz(3)
+  state ResponseState @default(CREATED)
+  revision Int @default(0)
+  endpoint Endpoint @relation(fields: [endpointId, ownerId], references: [id, ownerId], onDelete: Restrict, onUpdate: Restrict)
+  authorization ResponseAuthorization?
+  activities ResponseActivity[]
+  @@unique([ownerId, actorId, requestId])
+  @@unique([id, actorId])
+  @@index([endpointId, state])
+}
+
+model ResponseAuthorization {
+  id String @id @default(uuid()) @db.Uuid
+  requestId String @unique @db.Uuid
+  actorId String @db.Uuid
+  authorizedAt DateTime @default(now()) @db.Timestamptz(3)
+  expiresAt DateTime @db.Timestamptz(3)
+  request ResponseRequest @relation(fields: [requestId, actorId], references: [id, actorId], onDelete: Restrict, onUpdate: Restrict)
+  command ResponseCommand?
+  @@unique([requestId, actorId])
+}
+
+model ResponseCommand {
+  id String @id @default(uuid()) @db.Uuid
+  authorizationId String @unique @db.Uuid
+  issuedAt DateTime @default(now()) @db.Timestamptz(3)
+  expiresAt DateTime @db.Timestamptz(3)
+  authorization ResponseAuthorization @relation(fields: [authorizationId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  attempt ResponseExecutionAttempt?
+}
+
+model ResponseExecutionAttempt {
+  id String @id @default(uuid()) @db.Uuid
+  commandId String @unique @db.Uuid
+  acknowledgedAt DateTime @default(now()) @db.Timestamptz(3)
+  command ResponseCommand @relation(fields: [commandId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  results ResponseResult[]
+}
+
+model ResponseResult {
+  id String @id @default(uuid()) @db.Uuid
+  attemptId String @db.Uuid
+  outcome ResponseState
+  verified Boolean
+  recordedAt DateTime @default(now()) @db.Timestamptz(3)
+  attempt ResponseExecutionAttempt @relation(fields: [attemptId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  @@unique([attemptId, outcome])
+}
+
+model ResponseActivity {
+  id String @id @default(uuid()) @db.Uuid
+  requestId String @db.Uuid
+  actorId String @db.Uuid
+  revision Int
+  state ResponseState
+  recordedAt DateTime @default(now()) @db.Timestamptz(3)
+  request ResponseRequest @relation(fields: [requestId, actorId], references: [id, actorId], onDelete: Restrict, onUpdate: Restrict)
+  @@unique([requestId, revision])
 }

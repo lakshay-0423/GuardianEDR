@@ -51,8 +51,8 @@ const allRefs = () => [ref('ALERT', alert), ref('DETECTION', detection), ref('CO
 before(async () => {
   let freshUrl;
   [freshUrl, upgradeUrl] = await openFixtures(['GUARDIAN_CASES_TEST_DATABASE_URL', 'GUARDIAN_CASES_UPGRADE_DATABASE_URL']);
-  prismaMigrate('deploy', freshUrl);
-  assert.match(prismaMigrate('status', freshUrl), /up to date/i);
+  const responseUpgrade = process.env.GUARDIAN_RESPONSE_SCHEMA_TEST === '1';
+  prismaMigrate('deploy', freshUrl, responseUpgrade ? previousMigrationSchema('20261222190000_response_foundation') : undefined);
   prismaMigrate('deploy', upgradeUrl, previousMigrationSchema(migration));
   db = new PrismaClient({ datasourceUrl: freshUrl });
   upgrade = new PrismaClient({ datasourceUrl: upgradeUrl });
@@ -91,7 +91,19 @@ before(async () => {
   const [claimed] = await queue.claim(db, 1, 10000);
   assert.equal(await queue.complete(db, claimed, await evaluateJob(db, claimed)), 'COMPLETED');
   finding = await db.correlationFinding.findFirstOrThrow({ where: { jobId: claimed.id } });
+  if (responseUpgrade) {
+    await create(allRefs());
+    const snapshot = async () => Promise.all(['user', 'endpoint', 'event', 'detection', 'alert',
+      'investigationCase', 'caseFinding', 'caseActivity', 'alertStatusTransition'].map((model) =>
+      db[model].findMany({ orderBy: { id: 'asc' } })));
+    const original = await snapshot();
+    assert.ok(original.slice(0, 8).every((rows) => rows.length));
+    prismaMigrate('deploy', freshUrl);
+    assert.deepEqual(await snapshot(), original);
+  }
+  assert.match(prismaMigrate('status', freshUrl), /up to date/i);
 });
+require('./responseSchema.fixture')(() => ({ db, endpoint, owner, foreign, foreignEndpoint, orphan }));
 after(async () => {
   await closeHttp(http?.server);
   await Promise.all([db?.$disconnect(), appDb?.$disconnect(), upgrade?.$disconnect()]);
