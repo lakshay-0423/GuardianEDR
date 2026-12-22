@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$Directory, [switch]$Elevated)
+param([Parameter(Mandatory)][string]$Directory, [switch]$Elevated, [string]$FixtureRoot = $PSScriptRoot)
 $ErrorActionPreference = 'Stop'
 if (-not $Elevated) {
     $worker = Start-Process -FilePath powershell.exe -Verb RunAs -WindowStyle Hidden -PassThru -ArgumentList @(
@@ -16,7 +16,7 @@ $state = (Resolve-Path -LiteralPath $Directory).Path
 $configuration = Get-Content -Raw -LiteralPath (Join-Path $state 'environment.json') | ConvertFrom-Json
 $backend = [uri]$configuration.GUARDIAN_AGENT_Registration__BackendBaseUrl
 if ($backend.Scheme -ne 'http' -or -not $backend.IsLoopback -or $backend.UserInfo) { throw 'Fixture backend must be loopback HTTP' }
-$executable = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../../agent/bin/Debug/net8.0-windows/Guardian.Agent.exe')).Path
+$executable = (Resolve-Path -LiteralPath (Join-Path $FixtureRoot '../../agent/bin/Debug/net8.0-windows/Guardian.Agent.exe')).Path
 $allowed = @(
     'DOTNET_ENVIRONMENT','GUARDIAN_AGENT_Agent__StopOnInputClosed',
     'GUARDIAN_AGENT_Registration__BackendBaseUrl','GUARDIAN_AGENT_Registration__AllowLoopbackHttp',

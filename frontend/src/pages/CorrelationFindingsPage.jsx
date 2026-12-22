@@ -18,6 +18,7 @@ const CorrelationDetail = ({ row }) => <>
     ['Evaluation (UTC)', utc(row.evaluatedAt)], ['Severity', row.rule.severity], ['Confidence', row.rule.confidence],
     ['Severity rationale', row.rule.severityRationale], ['Confidence rationale', row.rule.confidenceRationale],
   ] } />
+  {row.coverage?.incomplete && <p>Some observations could not be assessed conclusively. This finding covers only the evidence shown.</p>}
   <div className="investigation-links">
     <a href={`/investigation/endpoints/${row.endpoint.id}`}>Open endpoint {row.endpoint.hostname}</a>
   </div>
@@ -60,6 +61,7 @@ const CorrelationFindingsPage = ({ id }) => {
   });
   return <DashboardLayout user={user} onLogout={logout} connectionStatus={connectionStatus} title="Correlation findings">
     <section className="endpoint-panel investigation-details" aria-label="Correlation findings">
+      {!id && <p>Evaluations that reach a candidate limit can finish without a finding. This list shows recorded associations.</p>}
       {!id && <form className="investigation-filters" onSubmit={(event) => {
         event.preventDefault();
         const params = new URLSearchParams();

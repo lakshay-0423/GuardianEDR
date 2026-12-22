@@ -159,8 +159,20 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
         || key.startsWith('GUARDIAN_AGENT_')));
       await writeFile(path.join(bridge, 'environment.json'), JSON.stringify(settings));
     }
+    const quotePowerShell = (value) => "'" + value.replaceAll("'", "''") + "'";
+    const encodedPowerShell = (code) => Buffer.from(code, 'utf16le').toString('base64');
+    const bridgeScript = bridge && await readFile(path.join(__dirname, 'securityFixtureAgent.ps1'), 'utf8');
+    const elevatedFixture = bridge && encodedPowerShell(`& { ${bridgeScript}\n } -Elevated -Directory ${quotePowerShell(bridge)} -FixtureRoot ${quotePowerShell(__dirname)}`);
+    const elevate = bridge && encodedPowerShell(`
+      $ErrorActionPreference = 'Stop'
+      $worker = Start-Process -FilePath powershell.exe -Verb RunAs -WindowStyle Hidden -PassThru -ArgumentList @(
+        '-NoProfile', '-EncodedCommand', '${elevatedFixture}'
+      )
+      $worker.WaitForExit()
+      exit $worker.ExitCode
+    `);
     const child = bridge
-      ? spawn('powershell.exe', ['-NoProfile', '-File', path.join(__dirname, 'securityFixtureAgent.ps1'), '-Directory', bridge],
+      ? spawn('powershell.exe', ['-NoProfile', '-EncodedCommand', elevate],
         { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true })
       : spawn(exe, { cwd: path.dirname(exe), env, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
     child.stdin.on('error', () => {});
@@ -498,13 +510,22 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
           const { registerCrossFamilyRule } = require('../src/services/crossFamilyCorrelationRules');
           const { evaluateOwnedCorrelation } = require('../src/services/correlationCandidates.service');
           const version = await registerCrossFamilyRule(prisma, 'process-security-start');
-          const assessment = await evaluateOwnedCorrelation(prisma, {
-            ownerId: endpoint.ownerId, endpointId: endpoint.id, anchorEventId: startEvent.id, ruleVersionId: version.id,
-          });
+          const input = { ownerId: endpoint.ownerId, endpointId: endpoint.id, anchorEventId: startEvent.id, ruleVersionId: version.id };
+          const assessment = await evaluateOwnedCorrelation(prisma, input);
           assert.ok(['MATCH', 'INDETERMINATE'].includes(assessment.outcome));
-          if (assessment.outcome === 'MATCH') assert.equal(assessment.evidence[0].eventId, record.id);
+          assert.notEqual(startEvent.id, record.id);
+          assert.notEqual(startEvent.producerEventId, record.producerEventId);
+          const match = assessment.evidence.find(({ outcome }) => outcome === 'MATCH');
+          if (assessment.outcome === 'MATCH') {
+            assert.equal(match.eventId, record.id);
+            assert.equal(match.strength, 'LIMITED');
+            assert.equal(match.identity, 'POSSIBLY_SAME_PROCESS_INSTANCE');
+          }
+          assert.equal((await evaluateOwnedCorrelation(prisma, { ...input, ownerId: foreign.id })).code, 'ANCHOR_UNAVAILABLE');
           t.diagnostic(JSON.stringify({ nativeCorrelation: 'process-security-start', outcome: assessment.outcome,
-            eventVersion: record.payload.eventVersion, processSource: startEvent.source }));
+            eventVersion: record.payload.eventVersion, processSource: startEvent.source,
+            deltaMs: +record.occurredAt - +startEvent.occurredAt, code: match?.code ?? assessment.code,
+            strength: match?.strength ?? null, confidence: version.confidence }));
         }
         if (detectionFixture) {
           const outcome = assessObservationPair(startEvent, record);
@@ -1076,7 +1097,8 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
       assert.equal(evaluation.outcome, 'MATCH');
       assert.equal(evaluation.matches, 2);
       const matches = evaluation.evidence.filter(({ outcome }) => outcome === 'MATCH');
-      assert.ok(matches.every(({ code }) => code === 'SAMPLED_NETWORK_OWNER_CANDIDATE'));
+      assert.ok(matches.every(({ code, strength, identity }) => code === 'SAMPLED_NETWORK_OWNER_CANDIDATE'
+        && strength === 'LIMITED' && identity === 'POSSIBLY_SAME_PROCESS_INSTANCE'));
       assert.deepEqual(matches.map(({ eventId }) => eventId).sort(), stored.filter(({ category }) => category === 'NETWORK')
         .map(({ id }) => id).sort());
       assert.equal((await evaluateOwnedCorrelation(prisma, { ...input, ownerId: foreign.id })).code, 'ANCHOR_UNAVAILABLE');

@@ -514,7 +514,32 @@ test('Chromium verifies session isolation, live notifications, and four-family d
   await caseDetails.getByRole('link', { name: correlation.id }).click();
   await pa.getByRole('heading', { name: 'Supporting observations' }).waitFor();
   await pa.getByText('Relationship evidence', { exact: true }).waitFor();
+  const detailRegion = pa.getByRole('region', { name: 'Correlation findings' });
+  await detailRegion.getByText('LIMITED', { exact: true }).waitFor();
+  await detailRegion.getByText(/verifiedProcessStartTime/).waitFor();
+  assert.equal(await detailRegion.locator('table tbody tr a').count(), 2);
+  const networkVersion = await registerCrossFamilyRule(prisma, 'process-network-sample');
+  const networkAnchor = await prisma.event.create({ data: { ...observation('process', 954, { payload: { processId: 1954 } }),
+    endpointId: ea.endpointId, occurredAt: new Date(atOccurrence) } });
+  const networkMatch = await prisma.event.create({ data: { ...observation('network', 952, { payload: { processId: 1954, processName: 'fixture.exe' } }),
+    endpointId: ea.endpointId, occurredAt: new Date(atOccurrence + 800) } });
+  await prisma.event.create({ data: { ...observation('network', 953, { payload: { processId: 1954 } }),
+    endpointId: ea.endpointId, occurredAt: new Date(atOccurrence + 900) } });
+  await prisma.correlationJob.create({ data: { endpointId: ea.endpointId, ownerId: timelineCase.ownerId,
+    anchorEventId: networkAnchor.id, ruleVersionId: networkVersion.id } });
+  const [networkJob] = await correlationQueue.claim(prisma, 1, 10000);
+  const networkPlan = await correlationWorker.evaluateJob(prisma, networkJob);
+  assert.equal(networkPlan.matches, 1);
+  assert.equal(networkPlan.incomplete, true);
+  assert.equal(await correlationQueue.complete(prisma, networkJob, networkPlan), 'COMPLETED');
+  const networkFinding = await prisma.correlationFinding.findFirstOrThrow({ where: { jobId: networkJob.id } });
+  await pa.goto(base + `/correlation-findings/${networkFinding.id}`);
+  await detailRegion.getByText('Incomplete', { exact: true }).waitFor();
+  await detailRegion.getByText(/Some observations could not be assessed conclusively/).waitFor();
+  await detailRegion.locator(`a[href="/investigation/events/${networkMatch.id}"]`).waitFor();
+  await pa.goto(base + `/correlation-findings/${correlation.id}`);
   await pa.getByRole('link', { name: 'All correlation findings' }).click();
+  await pa.getByText(/Evaluations that reach a candidate limit can finish without a finding/).waitFor();
   await pa.getByLabel('Relationship', { exact: true }).selectOption(correlation.relationship);
   await pa.getByRole('button', { name: 'Apply filters' }).click();
   await pa.getByRole('region', { name: 'Correlation findings' })

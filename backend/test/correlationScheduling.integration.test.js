@@ -244,6 +244,26 @@ const recent = (pid, age = 15000, delta = 0) => {
     candidate: { ...candidate, occurredAt: new Date(time + delta).toISOString(), payload: { ...candidate.payload, processId: pid } },
   };
 };
+
+test('the same PID and basename across owners cannot complete an association', async () => {
+  const { evaluateOwnedCorrelation } = require('../src/services/correlationCandidates.service');
+  const sample = recent(58585, 10000, 250);
+  const anchor = { ...sample.anchor, occurredAt: '2024-05-01T12:00:00.000Z' };
+  const candidate = { ...sample.candidate, occurredAt: '2024-05-01T12:00:00.250Z' };
+  const insert = (endpointId, wire) => {
+    const { eventId, occurredAt, ...event } = wire;
+    return db.event.create({ data: { ...event, endpointId, occurredAt: new Date(occurredAt), producerEventId: eventId } });
+  };
+  const ownedAnchor = await insert(primary.endpoint.id, anchor);
+  await insert(secondary.endpoint.id, candidate);
+  const input = { ownerId: primary.endpoint.ownerId, endpointId: primary.endpoint.id,
+    anchorEventId: ownedAnchor.id, ruleVersionId: version.id };
+  const scoped = await evaluateOwnedCorrelation(db, input);
+  assert.equal(scoped.code, 'NO_ELIGIBLE_CANDIDATES');
+  assert.deepEqual(scoped.evidence, []);
+  assert.equal((await evaluateOwnedCorrelation(db, { ...input, ownerId: secondary.endpoint.ownerId })).code, 'ANCHOR_UNAVAILABLE');
+});
+
 const generations = (anchor) => db.correlationJob.findMany({
   where: { endpointId: primary.endpoint.id, anchor: { producerEventId: anchor.eventId } },
   orderBy: { generation: 'asc' },

@@ -130,6 +130,7 @@ const modes = {
     await integration([correlation]);
   },
   'detection:quality': () => node('Labeled detection quality', ['--test', 'backend/test/detectionQuality.unit.test.js']),
+  'correlation:quality': () => node('Labeled correlation quality', ['--test', 'backend/test/correlationQuality.unit.test.js']),
   'detection:scheduling': async () => { buildBackend(); await integration([detectionScheduling]); },
   browser: async () => { buildBackend(); buildFrontend(); await integration([browser]); },
   connectivity: async () => {
