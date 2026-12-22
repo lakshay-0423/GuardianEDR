@@ -99,6 +99,17 @@ const detectionMatrix = async () => {
 };
 const modes = {
   'detection:soak': () => telemetryWorkload('performance', true, 'soak'),
+  'investigation:soak': () => telemetryWorkload('performance', true, 'investigation'),
+  'correlation:performance': async () => {
+    process.env.GUARDIAN_INVESTIGATION_PROFILE = '1';
+    await integration([correlation, correlationScheduling, investigationCases]);
+    await telemetryWorkload('performance', true, 'short');
+  },
+  'correlation:reliability': async () => {
+    if (!process.env.GUARDIAN_PERF_RESTART_DIR) throw new Error('Disposable restart cluster required');
+    await integration([correlationScheduling, investigationCases, detectionScheduling]);
+    await telemetryWorkload('reliability', true);
+  },
   'detection:reliability': async () => { await telemetryWorkload('reliability', true); await integration([detectionScheduling]); },
   'detection:performance': async () => { await detectionMatrix(); await telemetryWorkload('performance', true, 'short'); },
   'telemetry:performance': () => telemetryWorkload('performance'),

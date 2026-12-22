@@ -511,8 +511,10 @@ test('Chromium verifies session isolation, live notifications, and four-family d
   await caseDetails.getByLabel('Owned finding').selectOption(correlation.id);
   confirm();
   await caseDetails.getByRole('button', { name: 'Associate finding' }).click();
+  const correlationStart = performance.now();
   await caseDetails.getByRole('link', { name: correlation.id }).click();
   await pa.getByRole('heading', { name: 'Supporting observations' }).waitFor();
+  t.diagnostic('Correlation detail ms ' + Math.round(performance.now() - correlationStart));
   await pa.getByText('Relationship evidence', { exact: true }).waitFor();
   const detailRegion = pa.getByRole('region', { name: 'Correlation findings' });
   await detailRegion.getByText('LIMITED', { exact: true }).waitFor();
@@ -577,7 +579,10 @@ test('Chromium verifies session isolation, live notifications, and four-family d
   await pa.getByText('Page 2', { exact: true }).waitFor();
   await pa.getByLabel('Case status', { exact: true }).selectOption('IN_PROGRESS');
   await pa.getByRole('button', { name: 'Apply filters' }).click();
+  const detailStart59 = performance.now();
   await pa.getByRole('link', { name: caseTitle }).click();
+  await pa.getByRole('link', { name: 'Open full timeline' }).waitFor();
+  t.diagnostic('Case detail ms ' + Math.round(performance.now() - detailStart59));
   await pa.getByRole('link', { name: 'Open full timeline' }).click();
   const timeline = pa.getByRole('region', { name: 'Investigation timeline' });
   await timeline.getByText(timelineTitle, { exact: true }).waitFor();
@@ -614,8 +619,10 @@ test('Chromium verifies session isolation, live notifications, and four-family d
   })) });
   await pa.goto(base + `/investigation/endpoints/${ea.endpointId}/timeline`);
   await timeline.getByText('fixture-host-a', { exact: true }).waitFor();
+  const pageStarted = performance.now();
   await timeline.getByRole('button', { name: 'Next page' }).click();
   await timeline.getByText('Page 2', { exact: true }).waitFor();
+  t.diagnostic('Endpoint timeline page two ms ' + Math.round(performance.now() - pageStarted));
   await timeline.getByRole('button', { name: 'Previous page' }).click();
   await timeline.getByText('Page 1', { exact: true }).waitFor();
   await pa.goto(base + caseTimelinePath);

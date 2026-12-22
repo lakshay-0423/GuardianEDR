@@ -366,4 +366,19 @@ test('case dashboard note, audit and correlation reads enforce owner scope and b
   assert.equal(audit[0].noteId, note.id);
   assert.equal(audit[0].text, undefined);
   await assert.rejects(db.caseNote.update({ where: { id: note.id }, data: { text: 'Changed' } }), /immutable/);
+  if (process.env.GUARDIAN_INVESTIGATION_PROFILE === '1') {
+    const timings = {};
+    for (const [name, path] of Object.entries({ cases: casePath, detail: root, findings: read,
+      activity: root + '/activity', notes: endpointPath, overview: casePath + '/summary',
+      caseTimeline: root + '/timeline', endpointTimeline: '/api/endpoints/' + endpoint.id + '/timeline' })) {
+      const samples = [];
+      for (let i = 0; i < 25; i++) {
+        const start = performance.now();
+        assert.equal((await call(owner, 'GET', path)).status, 200);
+        samples.push(performance.now() - start);
+      }
+      timings[name] = require('./detectionWorkload.fixture.cjs').stats(samples);
+    }
+    t.diagnostic(JSON.stringify({ events: await db.event.count(), cases: await db.investigationCase.count(), timings }));
+  }
 });

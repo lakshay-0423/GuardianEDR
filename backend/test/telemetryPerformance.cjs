@@ -15,7 +15,8 @@ const fixtures = Object.values(require('./fixtures/telemetry-v1.json'));
 const categories = fixtures.map(({ category }) => category);
 const bin = path.resolve(__dirname, '../../agent.tests/bin/Release/net8.0-windows/Guardian.Agent.EnrollmentTests.dll');
 const shortened = process.env.GUARDIAN_TELEMETRY_PROFILE === 'short';
-const soak = process.env.GUARDIAN_TELEMETRY_PROFILE === 'soak';
+const investigation = process.env.GUARDIAN_TELEMETRY_PROFILE === 'investigation';
+const soak = investigation || process.env.GUARDIAN_TELEMETRY_PROFILE === 'soak';
 const soakMinutes = Number(process.env.GUARDIAN_TELEMETRY_SOAK_MINUTES ?? 15);
 assert.ok(Number.isInteger(soakMinutes) && soakMinutes >= 3 && soakMinutes <= 15, 'Use a bounded 3–15 minute soak');
 const detection = process.env.GUARDIAN_DETECTION_WORKLOAD === '1';
@@ -41,6 +42,19 @@ const wait = async (label, condition, limit = 90000) => {
 const run = async () => {
   const [url] = await openFixtures(['GUARDIAN_PERFORMANCE_TEST_DATABASE_URL']);
   prismaMigrate('deploy', url);
+  let analyst, correlationWorker, caseId;
+  if (investigation) {
+    const setup = new (require('@prisma/client').PrismaClient)({ datasourceUrl: url });
+    try {
+      const password = randomUUID();
+      const email = randomUUID() + '@example.test';
+      const user = await setup.user.create({ data: { email, passwordHash: await require('bcrypt').hash(password, 10) } });
+      analyst = { user, email, password };
+      const version = await require('../src/services/crossFamilyCorrelationRules').registerCrossFamilyRule(setup, 'process-security-start');
+      Object.assign(process.env, { CORRELATION_SCHEDULING_ENABLED: 'true',
+        CORRELATION_OWNER_VERSIONS: user.id + ':' + version.id, CORRELATION_SETTLE_MS: '250' });
+    } finally { await setup.$disconnect(); }
+  }
   configureFixture(url, { AGENT_ACCESS_SECONDS: '30', DETECTION_SCHEDULING_ENABLED: detection ? 'true' : 'false' });
   let app;
   const frontend = require('express')();
@@ -126,7 +140,7 @@ const run = async () => {
       assert.equal(response.status, 200);
       return (await response.json()).data.tokens.accessToken;
     };
-    const [owner, foreign] = await Promise.all([account(), account()]);
+    const [owner, foreign] = await Promise.all([analyst ?? account(), account()]);
     const endpoint = await db.endpoint.create({ data: { ownerId: owner.user.id, agentId: randomUUID(), deviceUuid: randomUUID(),
       hostname: 'workload-fixture', osName: 'Windows fixture', architecture: 'X64', username: 'fixture', agentVersion: '1' } });
     const credentials = { ...await issueAgentFixture(db, endpoint), registeredAtUtc: new Date().toISOString() };
@@ -140,6 +154,9 @@ const run = async () => {
       await activateOwner();
       await activateForeign();
       detectionWorkers = loadDetection.workerFixture(db, 2);
+      if (investigation) correlationWorker = require('../src/services/correlationWorker.service').startCorrelationWorker({
+        db, logger: { info() {}, warn() {} }, config: { enabled: true, concurrency: 2, pollMs: 100, leaseMs: 30000 },
+      });
     }
     await start(credentials);
     const beginIdle = await command('snapshot');
@@ -271,6 +288,27 @@ const run = async () => {
           producing.catch(() => {});
           if (detection) {
             const token = await signIn(owner);
+            if (investigation) {
+              if (!caseId) {
+                const created = await request('/api/cases', token, { endpointId: endpoint.id, requestId: randomUUID(), title: 'Soak fixture' });
+                assert.equal(created.status, 201);
+                caseId = (await created.json()).data.case.id;
+              }
+              const route = '/api/cases/' + caseId;
+              const alert = await db.alert.findFirst({ where, orderBy: { createdAt: 'desc' } });
+              if (alert) {
+                const current = await db.investigationCase.findUniqueOrThrow({ where: { id: caseId } });
+                const linked = await request(route + '/findings', token, { requestId: randomUUID(),
+                  expectedRevision: current.revision, kind: 'ALERT', findingId: alert.id });
+                assert.ok([200, 201].includes(linked.status), 'Case link ' + linked.status);
+              }
+              for (const path of [route, route + '/timeline', '/api/endpoints/' + endpoint.id + '/timeline']) {
+                const response = await request(path, token);
+                assert.equal(response.status, 200);
+                await response.json();
+              }
+              assert.equal((await request(route, await signIn(foreign))).status, 404);
+            }
             const secondaryAccess = await request('/api/agent/credentials/refresh', null, {
               endpointId: secondary.endpoint.id, agentId: secondary.endpoint.agentId,
               renewableCredential: secondary.credential.renewableCredential,
@@ -348,6 +386,21 @@ const run = async () => {
       assert.equal(await db.alert.count({ where: { endpointId: secondary.endpoint.id } }), 0);
       assert.ok(counts.detections > 0 && counts.alerts > 0);
       report('detection-workers', detectionWorkers.metrics);
+      if (investigation) {
+        await wait('correlation drain', async () => !(await db.correlationJob.count({ where: { status: { not: 'COMPLETED' } } })));
+        const jobs = await db.correlationJob.count({ where });
+        const anchors = await db.event.count({ where: { ...where, eventType: 'PROCESS_STARTED' } });
+        assert.ok(anchors > 0);
+        assert.equal(await db.correlationJob.count({ where: { ...where, generation: 0 } }), anchors);
+        assert.equal(await db.correlationJob.count(), jobs);
+        const findings = await db.correlationFinding.count({ where });
+        const [duplicates] = await db.$queryRaw`SELECT count(*)::int AS n FROM (
+          SELECT 1 FROM "CorrelationFinding" GROUP BY "ruleVersionId","endpointId","firstEventId","secondEventId" HAVING count(*)>1
+        ) d`;
+        assert.equal(duplicates.n, 0);
+        report('correlation-drain', { jobs, anchors, findings, retries: await db.correlationJob.count({ where: { attempts: { gt: 1 } } }),
+          links: await db.caseFinding.count(), secondaryEvents, counts });
+      }
     }
     const [ownerToken, foreignToken] = await Promise.all([signIn(owner), signIn(foreign)]);
     const foreignQuery = await request(`/api/events?endpointId=${endpoint.id}`, foreignToken);
@@ -496,6 +549,7 @@ const run = async () => {
     throw error;
   } finally {
     loop.disable();
+    await correlationWorker?.stop();
     await detectionWorkers?.stop();
     sockets?.close();
     try { await stop(workloadFailed); } finally {

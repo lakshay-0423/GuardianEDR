@@ -520,6 +520,9 @@ test('physical disposable PostgreSQL restart recovers a claimed correlation job'
   assert.equal(Number(portInPidFile), port);
   const pgCtl = process.env.GUARDIAN_PERF_PG_CTL;
   assert.equal(path.basename(pgCtl ?? '').toLowerCase(), 'pg_ctl.exe');
+  const late = recent(59001);
+  const original = await openOriginal(late);
+  assert.equal(await queue.complete(db, original.job, original.plan), 'COMPLETED');
   await accepted();
   const [job] = await queue.claim(db, 1, 2000);
   const plan = await evaluateJob(db, job);
@@ -538,6 +541,17 @@ test('physical disposable PostgreSQL restart recovers a claimed correlation job'
   assert.equal(await queue.complete(db, live, await evaluateJob(db, live)), 'COMPLETED');
   assert.equal(await countFindings(job), 1);
   t.diagnostic('Physical restart and correlation recovery: ' + Math.round(performance.now() - start) + ' ms');
+  assert.equal((await post(late.candidate, primary, true)).status, 201);
+  assert.equal((await post(late.candidate)).status, 200);
+  const [follow] = await until(async () => {
+    const jobs = await queue.claim(db, 1, 10000);
+    return jobs.length && jobs;
+  });
+  assert.equal(follow.anchorEventId, original.job.anchorEventId);
+  assert.equal(follow.generation, 1);
+  assert.equal(await queue.complete(db, follow, await evaluateJob(db, follow)), 'COMPLETED');
+  assert.equal(await countFindings(follow), 1);
+  assert.equal(await countFindings(original.job), 0);
 });
 
 test('bounded correlation profiles run alongside active Detection workers', async (t) => {
@@ -549,11 +563,20 @@ test('bounded correlation profiles run alongside active Detection workers', asyn
   try {
     await until(async () => await db.detectionJob.count({ where: { status: { in: ['PENDING', 'RETRY', 'PROCESSING'] } } }) === 0);
     for (const count of [0, 1, 2]) {
-      const workers = Array.from({ length: count }, () => startCorrelationWorker({ db, logger, config: {
+      const reads = [], context = [];
+      const measured = db.$extends({ query: { event: {
+        async findMany({ args, query }) {
+          const start = performance.now();
+          const rows = await query(args);
+          (args.where.OR ? context : reads).push(performance.now() - start);
+          return rows;
+        },
+      } } });
+      const workers = Array.from({ length: count }, () => startCorrelationWorker({ db: measured, logger, config: {
         enabled: true, concurrency: 1, pollMs: 100, leaseMs: 10000,
       } }));
       const client = count ? primary : secondary;
-      const samples = Array.from({ length: 12 }, () => pair());
+      const samples = Array.from({ length: process.env.GUARDIAN_INVESTIGATION_PROFILE === '1' ? 48 : 12 }, () => pair());
       const ids = samples.map(({ anchor }) => anchor.eventId);
       const wireIds = samples.flatMap(({ anchor, candidate }) => [anchor.eventId, candidate.eventId]);
       const where = { endpointId: client.endpoint.id, anchor: { producerEventId: { in: ids } } };
@@ -589,8 +612,20 @@ test('bounded correlation profiles run alongside active Detection workers', asyn
         }) === wireIds.length);
         assert.equal(await db.detection.count({ where: { job: { event: { producerEventId: { in: ids } } } } }), samples.length);
         const usage = process.cpuUsage(cpu);
+        const { stats } = require('./detectionWorkload.fixture.cjs');
+        const events = await db.event.findMany({ where: { endpointId: client.endpoint.id, producerEventId: { in: ids } },
+          select: { id: true, createdAt: true } });
+        const times = new Map(events.map((row) => [row.id, row.createdAt]));
+        const detected = await db.detection.findMany({ where: { eventId: { in: [...times.keys()] } } });
+        const jobs = await db.correlationJob.findMany({ where, include: { findings: { select: { evaluatedAt: true } } } });
+        assert.equal(reads.length, jobs.length);
+        const lag = (job) => job.finishedAt - times.get(job.anchorEventId);
         profiles.push({ workers: count, observations: samples.length * 2, completedJobs: count ? samples.length : 0,
-          batchLatenciesMs: latencies.map(Math.round), ingestMs: Math.round(ingested - start),
+          detectionMs: stats(detected.map((row) => row.evaluatedAt - times.get(row.eventId))),
+          candidateMs: stats(reads), contextMs: stats(context), completionMs: stats(jobs.map(lag)),
+          findingMs: stats(jobs.flatMap((j) => j.findings.map((f) => f.evaluatedAt - times.get(j.anchorEventId)))),
+          retries: jobs.filter((j) => j.attempts > 1).length, failed: jobs.filter((j) => j.status === 'FAILED').length,
+          batchMs: stats(latencies), batchLatenciesMs: latencies.map(Math.round), ingestMs: Math.round(ingested - start),
           jobsPerSecond: Number(((count ? samples.length : 0) * 1000 / elapsed).toFixed(1)),
           drainMs: Math.round(elapsed - (ingested - start)), cpuMs: Math.round((usage.user + usage.system) / 1000), ...metrics });
       } finally { await Promise.all(workers.map((worker) => worker.stop())); }
