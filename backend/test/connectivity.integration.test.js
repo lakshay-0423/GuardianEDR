@@ -23,6 +23,8 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
   const detectionFixture = process.env.GUARDIAN_DETECTION_NATIVE_FIXTURE === '1';
   const correlationFixture = process.env.GUARDIAN_CORRELATION_NATIVE_FIXTURE === '1';
   const acceptance = process.env.GUARDIAN_PHASE6_ACCEPTANCE === '1';
+  const investigation = process.env.GUARDIAN_PHASE7_ACCEPTANCE === '1';
+  if (investigation) assert.ok(acceptance && correlationFixture && process.env.GUARDIAN_COLLECTOR_FIXTURE === '1');
   if (acceptance) assert.ok(detectionFixture && process.env.GUARDIAN_SECURITY_FIXTURE === '1' && process.env.GUARDIAN_NETWORK_FIXTURE === '1');
   prismaMigrate('deploy', url);
   const storage = await mkdtemp(path.join(tmpdir(), 'guardian-r7-'));
@@ -30,7 +32,8 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
   const credentialFile = path.join(agentStorage, 'agent-credentials.dat');
   const frontend = express();
   frontend.use(express.static(path.resolve(__dirname, '../../frontend/dist')));
-  frontend.get(['/login', '/events', '/events/files', '/events/network', '/events/security', '/detections/:id', '/alerts', '/alerts/:id', '/investigation/events/:id'],
+  frontend.get(['/cases/:id', '/cases/:id/timeline', '/correlation-findings/:id',
+    '/login', '/events', '/events/files', '/events/network', '/events/security', '/detections/:id', '/alerts', '/alerts/:id', '/investigation/events/:id'],
     (_, res) => res.sendFile(path.resolve(__dirname, '../../frontend/dist/index.html')));
   let app, browser, prisma, ws, server, agent, latestAgentBearer, detectionWorker, processIndicator, fileIndicator, remoteIndicator, securityIndicator;
   let securityPair, policyRevisionId;
@@ -1103,6 +1106,10 @@ test('real Windows agent, PostgreSQL and Chromium connectivity', { timeout: 4200
         .map(({ id }) => id).sort());
       assert.equal((await evaluateOwnedCorrelation(prisma, { ...input, ownerId: foreign.id })).code, 'ANCHOR_UNAVAILABLE');
       assert.equal(await prisma.correlationJob.count(), 0);
+      if (investigation) await require('./phase7Native.fixture')({
+        prisma, owner, foreign, endpoint, source, version, matches, browserOnlyIds, call, base, wait, t,
+        agentBearer: () => latestAgentBearer,
+      });
       t.diagnostic(JSON.stringify({ nativeCorrelation: 'process-network-sample', processSource: started.source,
         matched: evaluation.matches, samples: [tcp.payload.observationKind, udp.payload.observationKind],
         deltaMs: matches.map(({ deltaMs }) => deltaMs), confidence: version.confidence }));

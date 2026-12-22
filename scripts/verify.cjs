@@ -211,6 +211,20 @@ const modes = {
     process.env.GUARDIAN_PHASE6_ACCEPTANCE = '1';
     await integration([collectors]);
   },
+  'phase7:native': async () => {
+    if (!windows || process.env.GUARDIAN_SECURITY_FIXTURE !== '1' || process.env.GUARDIAN_SECURITY_AGENT_UAC !== '1') {
+      throw new Error('Requires authorized Windows Security fixture and UAC');
+    }
+    // Use the binaries built by phase7 before opening the temporary audit window.
+    Object.assign(process.env, { GUARDIAN_PHASE6_ACCEPTANCE: '1', GUARDIAN_PHASE7_ACCEPTANCE: '1',
+      GUARDIAN_CORRELATION_NATIVE_FIXTURE: '1', GUARDIAN_NETWORK_FIXTURE: '1', GUARDIAN_DETECTION_NATIVE_FIXTURE: '1' });
+    await integration([collectors]);
+  },
+  phase7: async () => {
+    await modes.phase6();
+    await modes['correlation:quality']();
+    console.log('Phase 7 ordinary checks passed. Native acceptance, correlation:reliability, correlation:performance and investigation:soak are separate gates.');
+  },
   phase6: async () => {
     await modes.all();
     await modes['detection:quality']();
