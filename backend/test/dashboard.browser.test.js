@@ -372,6 +372,17 @@ test('Chromium verifies session isolation, live notifications, and four-family d
   await pa.getByRole('region', { name: 'Source Event' }).getByText(silentDetection.event.id, { exact: true }).waitFor();
   await pa.getByRole('link', { name: 'Open endpoint fixture-host-a' }).click();
   await pa.getByRole('region', { name: 'Endpoint context' }).getByText('fixture-host-a', { exact: true }).waitFor();
+  const responseFixture = require('./responseOperator.fixture');
+  await responseFixture.provision(prisma, ea.endpointId);
+  const clickResponse = name => pa.getByRole('button', { name, exact: true }).click({ timeout: 5000 });
+  await clickResponse('Check response permission');
+  await clickResponse('Enable health requests');
+  await clickResponse('Request health review');
+  await pa.getByLabel('Confirmation password').fill(a.credentials.password, { timeout: 5000 });
+  await clickResponse('Confirm this request');
+  await pa.getByRole('heading', { name: 'AUTHORIZED', exact: true }).waitFor({ timeout: 5000 });
+  await clickResponse('Cancel request');
+  await pa.getByRole('heading', { name: 'CANCELED', exact: true }).waitFor({ timeout: 5000 });
   await pa.getByRole('link', { name: 'Alerts', exact: true }).first().click();
   await pa.getByText('Realtime connected', { exact: true }).waitFor();
   await pa.getByRole('button', { name: title }).click();
@@ -735,4 +746,6 @@ test('Chromium verifies session isolation, live notifications, and four-family d
   assert.equal(await pa.getByText('Private process fixture', { exact: true }).count(), 0);
   assert.equal(await pa.getByText('POLICY_ACTIVATED', { exact: false }).count(), 0);
   t.diagnostic('Chromium verified private rule creation, positive and negative simulation, policy activation, generated alert, disablement, history and account switching.');
+  await responseFixture.verify(prisma, base, b, a, eb);
+  t.diagnostic('Response review, permission, session, replay, race, rate and rollback checks passed.');
 });

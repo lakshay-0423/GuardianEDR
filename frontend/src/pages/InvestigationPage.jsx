@@ -100,6 +100,8 @@ const FindingDetails = ({ kind, id, refreshVersion, onUpdated }) => {
   }}</Resource>;
 };
 
+import ResponseReview from './ResponseReview';
+
 const Context = ({ kind, id }) => <Resource resource={kind} id={id}>{(data) => kind === 'events'
   ? <section aria-label="Source Event" className="endpoint-panel investigation-details">
     <h2>{data.eventType}</h2>
@@ -122,6 +124,7 @@ const Context = ({ kind, id }) => <Resource resource={kind} id={id}>{(data) => k
     ]} />
     <p>Collector health is unavailable. Connectivity reflects heartbeat activity.</p>
     <a href={`/investigation/endpoints/${data.endpoint.id}/timeline`}>Open endpoint timeline</a>
+    <ResponseReview key={data.endpoint.id} endpoint={data.endpoint} />
   </section>
 }</Resource>;
 

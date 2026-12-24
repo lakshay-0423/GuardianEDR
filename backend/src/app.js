@@ -26,6 +26,11 @@ const app = express();
 app.disable('x-powered-by');
 app.use(helmet());
 app.use(cors({ origin: env.CORS_ORIGIN }));
+app.use('/api/response', (req, res, next) => {
+  req.dashboardRequest = true;
+  res.set('Cache-Control', 'no-store');
+  next();
+}, express.json({ limit: '4kb' }), require('./routes/response.routes'));
 app.use(['/api/enrollment-tokens', '/api/agent'], secureEnrollmentRequest);
 app.use(['/api/auth', '/api/dashboard', '/api/endpoints', '/api/events', '/api/alerts', '/api/cases', '/api/correlation-findings', '/api/detections', '/api/detection', '/api/users', '/api/websocket'], (req, res, next) => {
   req.dashboardRequest = true;
