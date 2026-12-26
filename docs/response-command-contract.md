@@ -1,6 +1,6 @@
 # Response command contract v1
 
-Prompt 62 defines an internal persistence contract. There is no response route, delivery loop, signer or Windows handler. Enrollment confers zero response permissions. All endpoints are disabled by construction. Future enablement requires the [authorization and local safety gates](response-safety-requirements.md).
+Prompt 62 defined the persistence contract below. See [authorization](response-authorization.md) and [inert command delivery](response-command-delivery.md) for the subsequent default-off implementation. Enrollment alone confers zero response permissions.
 
 The only accepted intent shape in backend/src/validations/response.validation.js is
 

@@ -65,7 +65,7 @@ export default function ResponseReview({ endpoint }) {
         </form>}
         <button onClick={() => decide('reject')}>Reject request</button>
       </>}
-      {['AWAITING_AUTHORIZATION','AUTHORIZED'].includes(row.state) &&
+      {['AWAITING_AUTHORIZATION','AUTHORIZED','AVAILABLE','ACKNOWLEDGED'].includes(row.state) &&
         <button onClick={() => decide('cancel')}>Cancel request</button>}
     </section>}
   </fieldset>;

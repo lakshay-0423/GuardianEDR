@@ -14,6 +14,12 @@ const {
 } = require('../validations/agent.validation');
 
 const router = express.Router();
+const { deliver } = require('../services/responseDelivery.service');
+router.post('/response', authenticateAgent, validateBody(z.strictObject({
+  proof: z.string().min(80).max(1536), ack: z.union([z.literal(''), z.string().regex(/^[0-9a-f]{64}$/)]),
+})), require('../utils/asyncHandler')(async (req, res) => {
+  res.json(await deliver(req.agent, req.get('authorization').slice(7).trim(), req.body.proof, req.body.ack));
+}));
 
 router.post('/register', requireEnrollmentToken, validateBody(agentRegisterSchema), agentController.register);
 router.post('/heartbeat', authenticateAgent, validateBody(agentHeartbeatSchema), agentController.heartbeat);

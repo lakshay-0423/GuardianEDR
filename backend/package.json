@@ -20,6 +20,7 @@
     "test:authorization": "node --test --test-timeout=90000 test/authorization.integration.test.js",
     "test:websocket": "node --test --test-timeout=90000 test/websocket.integration.test.js",
     "test:browser": "node --test test/dashboard.browser.test.js",
+    "test:response-delivery": "node --test test/responseDelivery.integration.test.js",
     "test:connectivity": "node --test test/connectivity.integration.test.js",
     "test:collectors": "node -e \"process.env.GUARDIAN_COLLECTOR_FIXTURE='1'; require('./test/connectivity.integration.test.js')\""
   },

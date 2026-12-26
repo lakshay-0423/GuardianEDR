@@ -18,6 +18,8 @@ if (!OperatingSystem.IsWindows())
     return 1;
 }
 
+if (args is ["--response-fixture"]) return await ResponseFixture.Run();
+
 var checks = new (string Name, Func<Task> Run)[]
 {
     ("security collector parses the bounded Windows audit contract", SecurityCollectorChecks.UnitAsync),

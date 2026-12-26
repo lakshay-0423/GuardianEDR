@@ -130,6 +130,11 @@ const modes = {
   'correlation:schema': async () => { buildBackend(); await integration([correlation]); },
   'correlation:scheduling': async () => { buildBackend(); await integration([correlationScheduling]); },
   'investigation:cases': async () => { buildBackend(); await integration([investigationCases]); },
+  'response:delivery': async () => {
+    buildBackend();
+    buildAgent();
+    await integration([['Authenticated health delivery', 'test:response-delivery', ['GUARDIAN_BROWSER_TEST_DATABASE_URL']]]);
+  },
   'response:schema': async () => {
     process.env.GUARDIAN_RESPONSE_SCHEMA_TEST = '1';
     buildBackend();

@@ -84,7 +84,8 @@ async function operate(auth, endpointId, op, input, id) {
     if (!row) missing();
     if (op === 'review') return { ...row, expired: row.expiresAt <= now };
     if (row.revision !== input.revision || row.expiresAt <= now ||
-        !(row.state === 'AWAITING_AUTHORIZATION' || (op === 'cancel' && row.state === 'AUTHORIZED'))) conflict();
+        !(row.state === 'AWAITING_AUTHORIZATION' || (op === 'cancel' &&
+          ['AUTHORIZED','AVAILABLE','ACKNOWLEDGED'].includes(row.state)))) conflict();
     if (proof) {
       if (!enabled) deny();
       const binding = await tx.$queryRaw`SELECT request FROM response_binding WHERE request=${id}::uuid

@@ -125,6 +125,17 @@ builder.Services.Configure<HostOptions>(options => options.ServicesStartConcurre
 builder.Services.AddHostedService<AgentHostedService>();
 builder.Services.AddHostedService<AgentRenewalHostedService>();
 builder.Services.AddHostedService<HeartbeatHostedService>();
+if (builder.Configuration.GetValue<bool>("Response:HealthEnabled"))
+{
+    builder.Services.AddHttpClient<ResponseDelivery>((services, client) =>
+    {
+        ConfigureCredentialClient(services, client);
+        client.Timeout = TimeSpan.FromSeconds(5);
+        client.MaxResponseContentBufferSize = 4096;
+    }).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
+      .RedactLoggedHeaders(_ => true);
+    builder.Services.AddHostedService<ResponseWorker>();
+}
 builder.Services.AddHostedService<TelemetryDeliveryWorker>(services => services.GetRequiredService<TelemetryDeliveryWorker>());
 builder.Services.AddHostedService<ProcessMonitoringHostedService>();
 builder.Services.AddHostedService<FileMonitoringHostedService>();
