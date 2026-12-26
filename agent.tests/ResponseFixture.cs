@@ -46,9 +46,9 @@ internal sealed class ResponseFixture(AgentCredentials initial) : IAgentCredenti
         var receipt = Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString("N"));
         try
         {
-            var ack = await new ResponseDelivery(http,manager).PollAsync(device,pin,receipt,CancellationToken.None);
+            var ack = await new ResponseDelivery(http,manager).PollAsync(device,()=>pin,receipt,CancellationToken.None);
             return ack && store.rotated && File.Exists(receipt) ? 0 : 3;
         }
-        finally { File.Delete(receipt); File.Delete(receipt+".pending"); }
+        finally { File.Delete(receipt); File.Delete(receipt+".pending"); File.Delete(receipt+".guard"); }
     }
 }

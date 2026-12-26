@@ -19,9 +19,14 @@ if (!OperatingSystem.IsWindows())
 }
 
 if (args is ["--response-fixture"]) return await ResponseFixture.Run();
+if (args is ["--journal-crash"]) return ResponseJournalChecks.Child();
 
 var checks = new (string Name, Func<Task> Run)[]
 {
+    ("response journal signed validation and scope", ResponseJournalChecks.Validation),
+    ("response journal replay, conflict and corruption", ResponseJournalChecks.Replay),
+    ("response journal crash boundaries", ResponseJournalChecks.Crashes),
+    ("response journal bounded retention", ResponseJournalChecks.Capacity),
     ("security collector parses the bounded Windows audit contract", SecurityCollectorChecks.UnitAsync),
     ("network collector parses bounded tables and correlates snapshots", NetworkCollectorChecks.UnitAsync),
     ("file ingestion preserves observation identity and excludes agent storage boundaries", FileIngestionChecks.RunAsync),

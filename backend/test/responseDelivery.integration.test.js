@@ -86,7 +86,8 @@ test('scoped ES256 delivery survives lost response and restart, renews and ackno
     { windowsHide:true, timeout:20000 });
   agent.stderr.resume();
   agent.stdin.end(JSON.stringify({ base,credentials:c,compact,device:device.privateKey.export({ type:'pkcs8',format:'pem' }),
-    pin:{ Kid:'one',Pem:pem(signer),From:1,Until:Math.floor(Date.now()/1000)+600,Revoked:false } })+'\n');
+    pin:{ Kid:'one',Pem:pem(signer),From:1,Until:Math.floor(Date.now()/1000)+600,Revoked:false,
+      EndpointId:c.endpointId,SessionId:c.credentialSessionId,HealthEnabled:true } })+'\n');
   assert.equal((await once(agent,'exit'))[0],0);
   assert.equal((await state(id)).state,'ACKNOWLEDGED');
   assert.equal(await db.responseExecutionAttempt.count(),1);
